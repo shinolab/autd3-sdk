@@ -2,7 +2,6 @@ use zerocopy::little_endian::U32;
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
 use super::{PayloadBuildError, try_read_header};
-use crate::PAYLOAD_BYTES;
 use crate::layout::{EMISSION_RAM_WORDS, FOCUS_WORDS, MAX_FOCI_TOTAL};
 use crate::{Error, PatternBank};
 
@@ -46,7 +45,6 @@ impl WriteFociPayload {
     pub fn parse(payload: &[u8]) -> Result<(Self, &[u8]), Error> {
         let (p, data) = try_read_header::<Self>(payload)?;
         if !data.len().is_multiple_of(2)
-            || data.len() > PAYLOAD_BYTES - core::mem::size_of::<Self>()
             || p.offset.get().saturating_add((data.len() / 2) as u32) > EMISSION_RAM_WORDS as u32
         {
             return Err(Error::InvalidPayload);

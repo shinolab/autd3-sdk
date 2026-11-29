@@ -2,7 +2,6 @@ use zerocopy::little_endian::U32;
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
 use super::{PayloadBuildError, try_read_header};
-use crate::PAYLOAD_BYTES;
 use crate::layout::MOD_BUFFER_SAMPLES;
 use crate::{Error, ModulationBank};
 
@@ -50,7 +49,6 @@ impl WriteModPayload {
         let offset = p.offset.get();
         if !offset.is_multiple_of(2)
             || !data.len().is_multiple_of(2)
-            || data.len() > PAYLOAD_BYTES - core::mem::size_of::<Self>()
             || offset.saturating_add(data.len() as u32) > MOD_BUFFER_SAMPLES as u32
         {
             return Err(Error::InvalidPayload);
