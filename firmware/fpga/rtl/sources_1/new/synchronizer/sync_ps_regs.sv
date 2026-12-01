@@ -25,6 +25,7 @@ module sync_ps_regs (
   logic [15:0] kp_reg = KpDefault;
   logic [15:0] ki_reg = KiDefault;
   logic [15:0] kf_reg = KfDefault;
+  logic [9:0] carrier_n_reg = 10'd512;
   logic [3:0] write_count = '0;
   logic [3:0] write_count_gray = '0;
   logic [15:0] rdata = '0;
@@ -48,20 +49,23 @@ module sync_ps_regs (
   logic [15:0] kp = KpDefault;
   logic [15:0] ki = KiDefault;
   logic [15:0] kf = KfDefault;
+  logic [9:0] carrier_n = 10'd512;
 
   assign SETTINGS.UPDATE = update;
   assign SETTINGS.ENABLE = enable;
   assign SETTINGS.KP = kp;
   assign SETTINGS.KI = ki;
   assign SETTINGS.KF = kf;
+  assign SETTINGS.CARRIER_N = carrier_n;
 
   always_ff @(posedge BUS_CLK) begin
     if (WE & EN) begin
       case (ADDR)
         ADDR_SYNC_PS_CTL: ctl_reg <= DATA_IN[0];
-        ADDR_SYNC_PS_KP:  kp_reg <= DATA_IN;
-        ADDR_SYNC_PS_KI:  ki_reg <= DATA_IN;
-        ADDR_SYNC_PS_KF:  kf_reg <= DATA_IN;
+        ADDR_SYNC_PS_KP: kp_reg <= DATA_IN;
+        ADDR_SYNC_PS_KI: ki_reg <= DATA_IN;
+        ADDR_SYNC_PS_KF: kf_reg <= DATA_IN;
+        ADDR_SYNC_PS_CARRIER_N: carrier_n_reg <= DATA_IN[9:0];
         ADDR_SYNC_PS_STATS_CTL: begin
           if (stats_req == stats_ack_sync) begin
             stats_cmd <= DATA_IN[3:0];
@@ -71,7 +75,7 @@ module sync_ps_regs (
         default: begin
         end
       endcase
-      if (ADDR <= ADDR_SYNC_PS_KF) write_count <= write_count + 4'd1;
+      if ((ADDR <= ADDR_SYNC_PS_KF) | (ADDR == ADDR_SYNC_PS_CARRIER_N)) write_count <= write_count + 4'd1;
     end
     write_count_gray <= write_count ^ {1'b0, write_count[3:1]};
   end
@@ -84,6 +88,7 @@ module sync_ps_regs (
       kp <= kp_reg;
       ki <= ki_reg;
       kf <= kf_reg;
+      carrier_n <= carrier_n_reg;
       update <= 1'b1;
     end
   end
@@ -170,6 +175,7 @@ module sync_ps_regs (
         ADDR_SYNC_PS_RATE_MIN: rdata <= rate_min;
         ADDR_SYNC_PS_RATE_MAX: rdata <= rate_max;
         ADDR_SYNC_PS_FINE_EXITS: rdata <= fine_exits;
+        ADDR_SYNC_PS_CARRIER_N: rdata <= {6'd0, carrier_n_reg};
         default: rdata <= 16'd0;
       endcase
     end

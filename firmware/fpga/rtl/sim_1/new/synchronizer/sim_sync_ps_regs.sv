@@ -109,6 +109,19 @@ module sim_sync_ps_regs ();
     reg_read(8'h0B, value);
     `ASSERT_EQ(16'h0000, value);
 
+    `ASSERT_EQ(10'd512, settings.CARRIER_N);
+    reg_read(ADDR_SYNC_PS_CARRIER_N, value);
+    `ASSERT_EQ(16'd512, value);
+    updates = 0;
+    reg_write(ADDR_SYNC_PS_CARRIER_N, 16'hFDF5);
+    repeat (8) @(posedge CLK);
+    `ASSERT_EQ(1, updates);
+    `ASSERT_EQ(10'd501, settings.CARRIER_N);
+    `ASSERT_EQ(1'b1, settings.ENABLE);
+    `ASSERT_EQ(16'd11, settings.KP);
+    reg_read(ADDR_SYNC_PS_CARRIER_N, value);
+    `ASSERT_EQ(16'd501, value);
+
     reg_read(ADDR_SYNC_PS_CTL, value);
     `ASSERT_EQ(16'h0001, value);
     sim_helper_bram.bram_read(BRAM_SELECT_WATCHDOG, ADDR_WATCHDOG_STATE, value);

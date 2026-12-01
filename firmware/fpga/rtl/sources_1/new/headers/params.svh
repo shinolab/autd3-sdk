@@ -105,6 +105,7 @@ package params;
     ADDR_SYNC_PS_RATE_MIN      = 8'h08,
     ADDR_SYNC_PS_RATE_MAX      = 8'h09,
     ADDR_SYNC_PS_FINE_EXITS    = 8'h0A,
+    ADDR_SYNC_PS_CARRIER_N     = 8'h10,
     ADDR_SYNC_PS_TDC_BUF       = 8'h80
   } sync_ps_addr_t;
 

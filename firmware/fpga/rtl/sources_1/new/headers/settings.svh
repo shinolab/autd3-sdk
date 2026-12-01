@@ -48,6 +48,7 @@ package settings;
     logic [15:0] KP;
     logic [15:0] KI;
     logic [15:0] KF;
+    logic [9:0] CARRIER_N;
   } sync_ps_settings_t;
 
   typedef struct {

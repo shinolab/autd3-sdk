@@ -45,7 +45,7 @@ module main #(
   logic sync;
   logic skip_one_assert;
 
-  logic [8:0] time_cnt;
+  logic [9:0] time_cnt;
   logic update;
 
   logic [7:0] intensity, phase;
@@ -244,6 +244,7 @@ module main #(
       .CLK(clk),
       .SYS_TIME(sys_time),
       .SKIP_ONE_ASSERT(skip_one_assert),
+      .CARRIER_N(sync_ps_settings.CARRIER_N),
       .TIME_CNT(time_cnt),
       .UPDATE(update)
   );
@@ -337,7 +338,7 @@ module main #(
   ) gpio_output (
       .CLK(clk),
       .DEBUG_SETTINGS(debug_settings),
-      .TIME_CNT(time_cnt),
+      .TIME_CNT(time_cnt[8:0]),
       .SYS_TIME(sys_time),
       .SYNC_TIME_DIFF(sync_time_diff),
       .PWM_OUT(PWM_OUT),

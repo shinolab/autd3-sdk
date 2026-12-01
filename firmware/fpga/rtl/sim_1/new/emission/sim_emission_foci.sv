@@ -59,6 +59,7 @@ module sim_emission_foci ();
       .CLK(CLK),
       .SYS_TIME(SYS_TIME),
       .SKIP_ONE_ASSERT(1'b0),
+      .CARRIER_N(10'd512),
       .TIME_CNT(),
       .UPDATE(UPDATE)
   );

@@ -14,8 +14,8 @@ module sim_pwm_generator ();
       .SYS_TIME(SYS_TIME)
   );
 
-  logic [8:0] time_cnt;
-  assign time_cnt = SYS_TIME[8:0];
+  logic [9:0] time_cnt;
+  assign time_cnt = {1'b0, SYS_TIME[8:0]};
 
   logic [8:0] rise, fall;
 

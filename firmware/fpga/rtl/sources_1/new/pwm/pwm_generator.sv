@@ -2,7 +2,7 @@
 `default_nettype none
 module pwm_generator (
     input wire CLK,
-    input wire [8:0] TIME_CNT,
+    input wire [9:0] TIME_CNT,
     input wire [8:0] RISE,
     input wire [8:0] FALL,
     output var PWM_OUT

@@ -4,7 +4,7 @@ module pwm #(
     parameter int DEPTH = 249
 ) (
     input wire CLK,
-    input wire [8:0] TIME_CNT,
+    input wire [9:0] TIME_CNT,
     input wire UPDATE,
     input wire DIN_VALID,
     input wire [8:0] PULSE_WIDTH,
