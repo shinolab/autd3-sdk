@@ -43,12 +43,14 @@ if {$force || ![file exists $bit_file_path]} {
         reset_run $synth_run
     }
     if {![string equal [get_property PROGRESS [get_runs $synth_run]] "100%"]} {
+        reset_run $synth_run
         launch_runs $synth_run -jobs $jobs
         wait_on_run $synth_run
         if {![string equal [get_property PROGRESS [get_runs $synth_run]] "100%"]} {
             error "synthesis failed: see $project_name.runs/$synth_run/runme.log"
         }
     }
+    reset_run $impl_run
     launch_runs $impl_run -to_step write_bitstream -jobs $jobs
     wait_on_run $impl_run
     if {![string equal [get_property PROGRESS [get_runs $impl_run]] "100%"]} {

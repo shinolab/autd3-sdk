@@ -3,7 +3,7 @@
   "ip_inst": {
     "xci_name": "BRAM_MOD",
     "component_reference": "xilinx.com:ip:blk_mem_gen:8.4",
-    "ip_revision": "13",
+    "ip_revision": "14",
     "gen_directory": "../../../../autd3-fpga.gen/sources_1/ip/BRAM_MOD",
     "parameters": {
       "component_parameters": {
@@ -175,12 +175,13 @@
       },
       "runtime_parameters": {
         "IPCONTEXT": [ { "value": "IP_Flow" } ],
-        "IPREVISION": [ { "value": "13" } ],
+        "IPREVISION": [ { "value": "14" } ],
         "MANAGED": [ { "value": "TRUE" } ],
         "OUTPUTDIR": [ { "value": "../../../../autd3-fpga.gen/sources_1/ip/BRAM_MOD" } ],
         "SELECTEDSIMMODEL": [ { "value": "" } ],
         "SHAREDDIR": [ { "value": "." } ],
-        "SWVERSION": [ { "value": "2026.1" } ],
+        "SWPRODUCT": [ { "value": "Vivado" } ],
+        "SWVERSION": [ { "value": "2026.2" } ],
         "SYNTHESISFLOW": [ { "value": "GLOBAL" } ]
       }
     },
@@ -287,5 +288,5 @@
       }
     }
   },
-  "checksum": "b193a7a9"
+  "checksum": "c132c426"
 }
