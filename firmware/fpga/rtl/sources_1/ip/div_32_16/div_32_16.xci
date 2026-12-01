@@ -3,7 +3,7 @@
   "ip_inst": {
     "xci_name": "div_32_16",
     "component_reference": "xilinx.com:ip:div_gen:5.1",
-    "ip_revision": "26",
+    "ip_revision": "28",
     "gen_directory": "../../../../autd3-fpga.gen/sources_1/ip/div_32_16",
     "parameters": {
       "component_parameters": {
@@ -20,7 +20,7 @@
         "remainder_type": [ { "value": "Remainder", "resolve_type": "user", "usage": "all" } ],
         "fractional_width": [ { "value": "16", "value_src": "user", "resolve_type": "user", "format": "long", "usage": "all" } ],
         "operand_sign": [ { "value": "Unsigned", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
-        "clocks_per_division": [ { "value": "1", "resolve_type": "user", "usage": "all" } ],
+        "clocks_per_division": [ { "value": "1", "resolve_type": "user", "format": "long", "usage": "all" } ],
         "divide_by_zero_detect": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "FlowControl": [ { "value": "NonBlocking", "resolve_type": "user", "usage": "all" } ],
         "OptimizeGoal": [ { "value": "Performance", "resolve_type": "user", "usage": "all" } ],
@@ -73,12 +73,13 @@
       },
       "runtime_parameters": {
         "IPCONTEXT": [ { "value": "IP_Flow" } ],
-        "IPREVISION": [ { "value": "26" } ],
+        "IPREVISION": [ { "value": "28" } ],
         "MANAGED": [ { "value": "TRUE" } ],
         "OUTPUTDIR": [ { "value": "../../../../autd3-fpga.gen/sources_1/ip/div_32_16" } ],
         "SELECTEDSIMMODEL": [ { "value": "" } ],
         "SHAREDDIR": [ { "value": "." } ],
-        "SWVERSION": [ { "value": "2026.1" } ],
+        "SWPRODUCT": [ { "value": "Vivado" } ],
+        "SWVERSION": [ { "value": "2026.2" } ],
         "SYNTHESISFLOW": [ { "value": "GLOBAL" } ]
       }
     },
@@ -208,5 +209,5 @@
       }
     }
   },
-  "checksum": "92a6916a"
+  "checksum": "4fb62be3"
 }
