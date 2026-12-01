@@ -55,13 +55,13 @@ dependencies = [
 
 [[package]]
 name = "arrayvec"
-version = "0.7.8"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "autd3-cpu-fw"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "autd3-cpu-wire",
  "bitflags",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-cpu-wire"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bitflags",
  "crc",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-firmware-writer"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "autd3-cpu-wire",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "autd3-cpu-wire",
  "autd3-rs-core",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-core"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "approx",
  "autd3-cpu-wire",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-firmware-emulator"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "autd3-cpu-fw",
  "autd3-cpu-wire",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-firmware-ota"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "autd3-cpu-wire",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-firmware-test"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "autd3-rs",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-modulation"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "autd3-rs-core",
  "num-integer",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-pattern"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "approx",
  "autd3-rs-core",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-pattern-holo"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "approx",
  "autd3-rs-core",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-perftest"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "autd3-cpu-wire",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-recipes"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "autd3-cpu-wire",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-rs-udp-emulator"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "autd3-rs-firmware-emulator",
@@ -293,9 +293,9 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "cc"
-version = "1.11.3"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -506,9 +506,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "flate2"
@@ -523,14 +523,12 @@ dependencies = [
 
 [[package]]
 name = "generator"
-version = "0.8.12"
+version = "0.8.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea6c6a73cd1aa4f4f00c02b109fa55d3a9d6ecc2fc4f53177b74ed6ee23b0c53"
+checksum = "66831419d9074e766421508dff218bf79d99616bc5e56e34599d3b433714a4a4"
 dependencies = [
- "cc",
  "libc",
  "log",
- "rustversion",
  "windows-core 0.100.0",
  "windows-sys 0.61.2",
 ]
@@ -1850,18 +1848,18 @@ dependencies = [
 
 [[package]]
 name = "zerocopy"
-version = "0.8.65"
+version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32bc8a75f879cd6fe53a6bedf3c28f0e1b914c77424fc2be9e2ec85d7d25aff5"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
 dependencies = [
  "zerocopy-derive",
 ]
 
 [[package]]
 name = "zerocopy-derive"
-version = "0.8.65"
+version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8bfd2644ea1681f60cf95029ff18aa8ad1cc3f7b8fe37286f8e473bb29f816b"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1890,9 +1888,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",

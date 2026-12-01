@@ -9,3 +9,6 @@ src/content/versions/*
 !src/content/versions/0.14.x.json
 !src/content/docs/0.14.x/
 !src/content/docs/*/0.14.x/
+!src/content/versions/0.15.x.json
+!src/content/docs/0.15.x/
+!src/content/docs/*/0.15.x/

@@ -2,6 +2,45 @@
 
 # Rust
 
+## [0.15.0] - 2026-12-01
+
+### 💥 Breaking Changes
+
+- [**breaking**] Remove NetworkCause and hold UdpError in Error::Network
+- *(fpga)* [**breaking**] Split transition pending into pattern and modulation bits
+- *(wire)* [**breaking**] Drop reserved bytes from payloads and FrameReply
+- *(udp)* [**breaking**] Remove open_timeout from TransportOption
+- [**breaking**] Reject odd-length modulation buffer writes
+- [**breaking**] Split low-level buffer writes across frames, pad odd modulation data and remove their max lengths
+- *(bindings)* [**breaking**] Remove unused block_on, Handle and C# Frame
+- [**breaking**] Reject transition modes that do not match the loop of the target bank
+- [**breaking**] Remove unused UdpError::SyncTimeout
+
+### 🐛 Bug Fixes
+
+- *(emulator)* Avoid overflow for foci farther than 1.16 m
+- *(udp)* Do not report an earlier device's ICMP error on the send to the next device
+- *(emulator)* Wrap silencer phase to 16 bits like FPGA
+- Report duty ratio error when from_duty rounds up to the period
+- *(modulation)* Keep Sine phase precise with many samples
+- *(holo)* Validate dst transducer count per device
+- *(emulator)* Keep silencer state across reconfiguration and clear stale tic offsets in ext mode
+- *(client)* Count frames a cancelled send left unanswered before sending more
+- *(fpga)* Gate failsafe after the pulse width table
+- *(holo)* Reject a focus placed on an emitting transducer
+- *(fpga)* Keep finite loop running while another bank transition is pending
+- *(emulator)* Fire GPIO transition on index change as the FPGA does
+- *(emulator)* Never fire swapchain transitions or stop finite loops on single-entry banks
+
+### ⚡ Performance
+
+- *(pattern)* Inline bessel_phase
+
+### 📦 Dependencies
+
+- *(deps)* Replace unmaintained humantime with jiff for duration arguments
+- *(deps)* Bump etherparse to 0.21.1 for RUSTSEC-2026-0596
+
 ## [0.14.1] - 2026-11-10
 
 ### 🚀 Features
@@ -514,6 +553,23 @@
 
 # Python
 
+## [0.15.0] - 2026-12-01
+
+### 💥 Breaking Changes
+
+- *(fpga)* [**breaking**] Split transition pending into pattern and modulation bits
+- *(udp)* [**breaking**] Remove open_timeout from TransportOption
+- [**breaking**] Split low-level buffer writes across frames, pad odd modulation data and remove their max lengths
+
+### 🐛 Bug Fixes
+
+- *(holo)* Reject a focus placed on an emitting transducer
+- *(python)* Reject unrepresentable values in Duration.from_secs_f64
+
+### 📦 Dependencies
+
+- *(deps)* Bump etherparse to 0.21.1 for RUSTSEC-2026-0596
+
 ## [0.14.1] - 2026-11-10
 
 ### 🐛 Bug Fixes
@@ -834,6 +890,20 @@
 - *(py)* Return Response from awaited send instead of implicit check
 
 # C#
+
+## [0.15.0] - 2026-12-01
+
+### 💥 Breaking Changes
+
+- *(fpga)* [**breaking**] Split transition pending into pattern and modulation bits
+- *(udp)* [**breaking**] Remove open_timeout from TransportOption
+- [**breaking**] Split low-level buffer writes across frames, pad odd modulation data and remove their max lengths
+- *(bindings)* [**breaking**] Remove unused block_on, Handle and C# Frame
+
+### 🐛 Bug Fixes
+
+- *(holo)* Reject a focus placed on an emitting transducer
+- *(unity)* Return Autd3.DeviceWidth/DeviceHeight in meters
 
 ## [0.14.1] - 2026-11-10
 
@@ -1169,6 +1239,13 @@
 
 # Simulator
 
+## [0.15.0] - 2026-12-01
+
+### 📦 Dependencies
+
+- *(deps)* Bump url to 2.5.9 and refresh cargo-deny ignores and allowed licenses
+- *(deps)* Bump etherparse to 0.21.1 for RUSTSEC-2026-0596
+
 ## [0.14.0] - 2026-11-09
 
 ### 💥 Breaking Changes
@@ -1335,6 +1412,12 @@
 
 # Console
 
+## [0.15.0] - 2026-12-01
+
+### 📦 Dependencies
+
+- *(deps)* Bump url to 2.5.9 and refresh cargo-deny ignores and allowed licenses
+
 ## [0.13.0] - 2026-10-27
 
 ### 💥 Breaking Changes
@@ -1458,6 +1541,32 @@
 - Derive simulator device count from client geometry
 
 # Firmware
+
+## [0.15.0] - 2026-12-01
+
+### 💥 Breaking Changes
+
+- *(fpga)* [**breaking**] Split transition pending into pattern and modulation bits
+- *(wire)* [**breaking**] Drop reserved bytes from payloads and FrameReply
+- [**breaking**] Reject odd-length modulation buffer writes
+- [**breaking**] Reject transition modes that do not match the loop of the target bank
+
+### 🚀 Features
+
+- *(fpga)* Accumulate phase-lock sync quality statistics readable over the bus
+- *(fpga)* Measure the SYNC_IN to clock phase with a carry-chain TDC readable over the bus
+
+### 🐛 Bug Fixes
+
+- *(fpga)* Assert UPDATE once when SYS_TIME stalls at 0
+- *(firmware)* Write OTA image status before identity fields on commit
+- *(firmware)* Record trial boot attempt before board initialization
+- *(fpga)* Gate failsafe after the pulse width table
+- *(fpga)* Keep finite loop running while another bank transition is pending
+
+### 📦 Dependencies
+
+- *(deps)* Bump etherparse to 0.21.1 for RUSTSEC-2026-0596
 
 ## [0.14.0] - 2026-11-09
 

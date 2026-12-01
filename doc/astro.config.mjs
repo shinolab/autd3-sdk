@@ -85,7 +85,7 @@ export default defineConfig({
       plugins: [
         starlightVersions({
           current: { label: "git" },
-          versions: [{ slug: "0.14.x" }],
+          versions: [{ slug: "0.15.x" }, { slug: "0.14.x" }],
         }),
       ],
       sidebar,
