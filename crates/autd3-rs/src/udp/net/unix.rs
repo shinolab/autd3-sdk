@@ -1,3 +1,4 @@
+use alloc::vec;
 use std::io;
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;

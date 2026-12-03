@@ -7,6 +7,7 @@ use crate::datagram::Expansion;
 use crate::error::{Error, PayloadError};
 use crate::params::{BUFFER_SIZE_MIN, EMISSION_MAX_INDICES};
 use crate::value::{LoopBehavior, PatternBank, Phase, SamplingConfig, TransitionMode};
+use alloc::vec::Vec;
 use autd3_cpu_wire::payload::PayloadBuildError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

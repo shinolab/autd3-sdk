@@ -4,6 +4,7 @@ use crate::error::Error;
 use crate::geometry::Device;
 use crate::protocol::Cmd;
 use crate::value::{Intensity, PatternBank, Phase};
+use alloc::vec::Vec;
 
 use super::{Distribution, Operation, checked_device_row, set_cmd, write_header};
 pub use autd3_cpu_wire::payload::PhaseDepth;

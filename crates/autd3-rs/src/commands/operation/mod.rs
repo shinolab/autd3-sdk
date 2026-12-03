@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 mod activate_mod_bank;
 mod activate_pattern_bank;
 mod config_modulation;
@@ -126,8 +129,10 @@ pub trait Operation: crate::sealed::Sealed {
     fn encode(&self, device: &Device, out: &mut Datagram) -> Result<(), Error>;
 }
 
+#[cfg(feature = "std")]
 impl<O: Operation + ?Sized> crate::sealed::Sealed for Box<O> {}
 
+#[cfg(feature = "std")]
 impl<O: Operation + ?Sized> Operation for Box<O> {
     fn distribution(&self) -> Distribution {
         (**self).distribution()

@@ -1,4 +1,5 @@
-use std::net::SocketAddrV6;
+use alloc::vec::Vec;
+use core::net::SocketAddrV6;
 
 use autd3_cpu_wire::udp::{Header, Kind, PROTOCOL_VERSION, Status};
 

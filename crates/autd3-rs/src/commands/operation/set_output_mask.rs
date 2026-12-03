@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use autd3_cpu_wire::payload::OutputMaskPayload;
 
 use crate::datagram::Datagram;

@@ -20,6 +20,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           components: rustfmt, clippy
+          targets: thumbv7em-none-eabihf
       - name: Format
         if: runner.os == 'Linux'
         run: cargo xtask rust format

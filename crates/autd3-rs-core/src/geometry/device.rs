@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use nalgebra::{Isometry3, Point3, Translation3, UnitQuaternion, UnitVector3, Vector3};
 
 #[derive(Clone, Debug)]

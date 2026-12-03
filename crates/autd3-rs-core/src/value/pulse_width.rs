@@ -32,7 +32,7 @@ impl PulseWidth {
     }
 
     pub fn from_duty(duty: f32) -> Result<Self, PulseWidthError> {
-        let pulse_width = (duty * f32::from(PULSE_WIDTH_PERIOD)).round();
+        let pulse_width = nalgebra::ComplexField::round(duty * f32::from(PULSE_WIDTH_PERIOD));
         if !(0.0..1.0).contains(&duty) || pulse_width >= f32::from(PULSE_WIDTH_PERIOD) {
             return Err(PulseWidthError::DutyRatioOutOfRange(duty));
         }

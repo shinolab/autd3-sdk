@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use nalgebra::{Point3, UnitQuaternion, Vector3};
 
 use super::Device;

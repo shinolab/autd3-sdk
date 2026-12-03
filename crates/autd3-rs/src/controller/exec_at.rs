@@ -1,4 +1,4 @@
-use std::time::Duration;
+use core::time::Duration;
 
 use crate::error::{Error, PayloadError};
 use crate::protocol::EXEC_AT_UNIT_NS;

@@ -1,10 +1,11 @@
 use autd3_cpu_wire::udp::{Flags, FrameReply, Header, Kind, PROTOCOL_VERSION};
+use autd3_cpu_wire::{REPLY_DATA_BYTES_MAX, ReplyData};
 use zerocopy::FromBytes;
 
 use crate::fpga_state::FpgaState;
 use crate::telemetry::Telemetry;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceReply {
     pub device: usize,
     pub msg_id: u16,
@@ -15,10 +16,37 @@ pub struct DeviceReply {
     pub rx_sys_time: u64,
     pub telemetry: Telemetry,
     pub fpga_state: FpgaState,
-    pub data: Vec<u8>,
+    pub(crate) data: ReplyData,
+}
+
+impl Default for DeviceReply {
+    fn default() -> Self {
+        Self {
+            device: 0,
+            msg_id: 0,
+            status: 0,
+            flags: Flags::empty(),
+            unit_id: 0,
+            sys_time: 0,
+            rx_sys_time: 0,
+            telemetry: Telemetry::default(),
+            fpga_state: FpgaState::default(),
+            data: ReplyData::EMPTY,
+        }
+    }
 }
 
 impl DeviceReply {
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        self.data.as_slice()
+    }
+
+    #[doc(hidden)]
+    pub fn set_data(&mut self, data: &[u8]) {
+        self.data = ReplyData::from_slice(data);
+    }
+
     #[must_use]
     pub(crate) fn parse(device: usize, header: Header, body: &[u8]) -> Option<Self> {
         if header.version != PROTOCOL_VERSION
@@ -27,6 +55,9 @@ impl DeviceReply {
             return None;
         }
         let (head, data) = FrameReply::read_from_prefix(body).ok()?;
+        if data.len() > REPLY_DATA_BYTES_MAX {
+            return None;
+        }
         Some(Self {
             device,
             msg_id: header.msg_id.get(),
@@ -37,13 +68,14 @@ impl DeviceReply {
             rx_sys_time: head.rx_sys_time.get(),
             telemetry: Telemetry::from_wire(head.telemetry),
             fpga_state: FpgaState(head.fpga_state),
-            data: data.to_vec(),
+            data: ReplyData::from_slice(data),
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
     use zerocopy::IntoBytes;
     use zerocopy::little_endian::U64;
 
@@ -84,7 +116,7 @@ mod tests {
                     ..Telemetry::default()
                 },
                 fpga_state: FpgaState(0x0C),
-                data: vec![7, 8],
+                data: ReplyData::from_slice(&[7, 8]),
             }
         );
     }
@@ -100,5 +132,17 @@ mod tests {
         assert!(
             DeviceReply::parse(0, Header::new(Kind::Frame, 1), &body[..body.len() - 1]).is_none()
         );
+    }
+
+    #[test]
+    fn a_reply_whose_data_exceeds_the_reply_limit_is_not_read() {
+        let header = Header::new(Kind::Frame, 1);
+        let at_limit = reply_body(&[1; REPLY_DATA_BYTES_MAX]);
+        assert_eq!(
+            DeviceReply::parse(0, header, &at_limit).unwrap().data(),
+            [1; REPLY_DATA_BYTES_MAX]
+        );
+        let over_limit = reply_body(&[1; REPLY_DATA_BYTES_MAX + 1]);
+        assert!(DeviceReply::parse(0, header, &over_limit).is_none());
     }
 }

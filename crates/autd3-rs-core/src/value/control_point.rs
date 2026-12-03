@@ -1,5 +1,6 @@
 use super::{Focus, Intensity, Phase};
 use crate::geometry::{Device, Point3};
+use alloc::{vec, vec::Vec};
 use autd3_cpu_wire::layout::FOCUS_UNIT_MM;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -7,7 +8,7 @@ fn to_fixed(mm: f32) -> i32 {
     if mm.is_nan() {
         i32::MAX
     } else {
-        (mm / FOCUS_UNIT_MM).round() as i32
+        nalgebra::ComplexField::round(mm / FOCUS_UNIT_MM) as i32
     }
 }
 

@@ -11,21 +11,39 @@ readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["std"]
+std = [
+    "autd3-rs-core/std",
+    "thiserror/std",
+    "dep:if-addrs",
+    "dep:socket2",
+    "dep:tokio",
+    "dep:nix",
+    "dep:windows-sys",
+]
+
 [dependencies]
 autd3-cpu-wire.workspace = true
 autd3-rs-core.workspace = true
-if-addrs = { workspace = true, features = ["link-local"] }
-socket2.workspace = true
+if-addrs = { workspace = true, optional = true, features = ["link-local"] }
+socket2 = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, optional = true, features = [
+    "macros",
+    "net",
+    "rt",
+    "sync",
+    "time",
+] }
 zerocopy.workspace = true
 tracing.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-nix = { workspace = true, features = ["net", "uio", "time"] }
+nix = { workspace = true, optional = true, features = ["net", "uio", "time"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [
+windows-sys = { workspace = true, optional = true, features = [
     "Win32_Networking_WinSock",
     "Win32_System_IO",
     "Win32_System_Performance",

@@ -1,12 +1,13 @@
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
-
+use crate::transport::Transport;
 use crate::value::SysTime;
 
 const BUCKET_NS: i128 = 100_000_000;
 const WINDOW_NS: i128 = 10_000_000_000;
 const MIN_SPAN_FOR_RATE_NS: i128 = 1_000_000_000;
 const SENT_TO_GRANDMASTER_RECORDS: usize = 32;
+const SAMPLES_MAX: usize = (WINDOW_NS / BUCKET_NS) as usize + 2;
+
+const _: () = assert!(WINDOW_NS % BUCKET_NS == 0);
 
 #[derive(Clone, Copy)]
 struct OffsetSample {
@@ -14,51 +15,97 @@ struct OffsetSample {
     offset_ns: i128,
 }
 
+#[derive(Clone, Copy)]
+struct Samples {
+    buf: [OffsetSample; SAMPLES_MAX],
+    len: usize,
+}
+
+impl Default for Samples {
+    fn default() -> Self {
+        Self {
+            buf: [OffsetSample {
+                host_ns: 0,
+                offset_ns: 0,
+            }; SAMPLES_MAX],
+            len: 0,
+        }
+    }
+}
+
+impl Samples {
+    fn as_slice(&self) -> &[OffsetSample] {
+        &self.buf[..self.len]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [OffsetSample] {
+        &mut self.buf[..self.len]
+    }
+
+    fn push(&mut self, sample: OffsetSample) {
+        if self.len == SAMPLES_MAX {
+            self.remove_front(1);
+        }
+        self.buf[self.len] = sample;
+        self.len += 1;
+    }
+
+    fn pop(&mut self) {
+        self.len -= 1;
+    }
+
+    fn remove_front(&mut self, count: usize) {
+        self.buf.copy_within(count..self.len, 0);
+        self.len -= count;
+    }
+}
+
 #[derive(Default)]
 struct BucketMaxima {
-    samples: VecDeque<OffsetSample>,
+    samples: Samples,
 }
 
 impl BucketMaxima {
     fn insert(&mut self, sample: OffsetSample) {
         let bucket = |s: &OffsetSample| s.host_ns / BUCKET_NS;
-        match self.samples.back_mut() {
+        match self.samples.as_mut_slice().last_mut() {
             Some(last) if bucket(last) == bucket(&sample) => {
                 if sample.offset_ns > last.offset_ns {
                     *last = sample;
                 }
             }
             Some(last) if bucket(last) > bucket(&sample) => {}
-            _ => self.samples.push_back(sample),
+            _ => self.samples.push(sample),
         }
     }
 
     fn forget_older_than_window_before(&mut self, latest_host_ns: i128) {
-        while self
+        let outside = self
             .samples
-            .front()
-            .is_some_and(|oldest| oldest.host_ns + WINDOW_NS < latest_host_ns)
-        {
-            self.samples.pop_front();
-        }
+            .as_slice()
+            .partition_point(|sample| sample.host_ns + WINDOW_NS < latest_host_ns);
+        self.samples.remove_front(outside);
     }
 
     fn spans_rate_window(&self) -> bool {
-        match (self.samples.front(), self.samples.back()) {
+        match (
+            self.samples.as_slice().first(),
+            self.samples.as_slice().last(),
+        ) {
             (Some(first), Some(last)) => last.host_ns - first.host_ns >= MIN_SPAN_FOR_RATE_NS,
             _ => false,
         }
     }
 
-    fn upper_hull(&self) -> Vec<OffsetSample> {
+    fn upper_hull(&self) -> Samples {
         fn cross(p: OffsetSample, q: OffsetSample, s: OffsetSample) -> i128 {
             (q.host_ns - p.host_ns) * (s.offset_ns - p.offset_ns)
                 - (q.offset_ns - p.offset_ns) * (s.host_ns - p.host_ns)
         }
 
-        let mut hull: Vec<OffsetSample> = Vec::with_capacity(self.samples.len());
-        for &sample in &self.samples {
-            while let [.., p, q] = hull[..]
+        let mut hull = Samples::default();
+        for &sample in self.samples.as_slice() {
+            while let [.., p, q] = *hull.as_slice()
                 && cross(p, q, sample) >= 0
             {
                 hull.pop();
@@ -96,43 +143,42 @@ fn centre_of_widest_band(
         .map(|(c, f, r)| (c + f) / (2 * r))
 }
 
-fn signed_ns_since(origin: Instant, host: Instant) -> i128 {
-    let ns = |d: Duration| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX);
-    match host.checked_duration_since(origin) {
-        Some(after) => ns(after),
-        None => -ns(origin.duration_since(host)),
+fn negated(mut samples: Samples) -> Samples {
+    for sample in samples.as_mut_slice() {
+        sample.offset_ns = -sample.offset_ns;
     }
-}
-
-fn negated(samples: Vec<OffsetSample>) -> Vec<OffsetSample> {
     samples
-        .into_iter()
-        .map(|s| OffsetSample {
-            host_ns: s.host_ns,
-            offset_ns: -s.offset_ns,
-        })
-        .collect()
 }
 
-#[derive(Default)]
-pub(crate) struct DeviceClock {
-    origin: Option<Instant>,
+pub(crate) struct DeviceClock<T: Transport> {
+    origin: Option<T::Instant>,
     lower_bounds: BucketMaxima,
     negated_upper_bounds: BucketMaxima,
-    sent_to_grandmaster: [Option<(u16, Instant)>; SENT_TO_GRANDMASTER_RECORDS],
+    sent_to_grandmaster: [Option<(u16, T::Instant)>; SENT_TO_GRANDMASTER_RECORDS],
 }
 
-impl DeviceClock {
-    fn host_ns(&mut self, host: Instant) -> i128 {
-        signed_ns_since(*self.origin.get_or_insert(host), host)
+impl<T: Transport> Default for DeviceClock<T> {
+    fn default() -> Self {
+        Self {
+            origin: None,
+            lower_bounds: BucketMaxima::default(),
+            negated_upper_bounds: BucketMaxima::default(),
+            sent_to_grandmaster: [None; SENT_TO_GRANDMASTER_RECORDS],
+        }
+    }
+}
+
+impl<T: Transport> DeviceClock<T> {
+    fn host_ns(&mut self, host: T::Instant) -> i128 {
+        T::signed_nanos_between(*self.origin.get_or_insert(host), host)
     }
 
-    fn sent_slot(&mut self, msg_id: u16) -> &mut Option<(u16, Instant)> {
+    fn sent_slot(&mut self, msg_id: u16) -> &mut Option<(u16, T::Instant)> {
         &mut self.sent_to_grandmaster[usize::from(msg_id) % SENT_TO_GRANDMASTER_RECORDS]
     }
 
     fn forget_samples_outside_window(&mut self) {
-        let latest = |bounds: &BucketMaxima| bounds.samples.back().map(|s| s.host_ns);
+        let latest = |bounds: &BucketMaxima| bounds.samples.as_slice().last().map(|s| s.host_ns);
         if let Some(latest_host_ns) =
             latest(&self.lower_bounds).max(latest(&self.negated_upper_bounds))
         {
@@ -143,7 +189,7 @@ impl DeviceClock {
         }
     }
 
-    pub(crate) fn add_lower_bound(&mut self, t3: SysTime, t4: Instant) {
+    pub(crate) fn add_lower_bound(&mut self, t3: SysTime, t4: T::Instant) {
         let host_ns = self.host_ns(t4);
         self.lower_bounds.insert(OffsetSample {
             host_ns,
@@ -152,7 +198,7 @@ impl DeviceClock {
         self.forget_samples_outside_window();
     }
 
-    pub(crate) fn record_sent_to_grandmaster(&mut self, msg_id: u16, t1: Instant) {
+    pub(crate) fn record_sent_to_grandmaster(&mut self, msg_id: u16, t1: T::Instant) {
         self.origin.get_or_insert(t1);
         *self.sent_slot(msg_id) = Some((msg_id, t1));
     }
@@ -164,7 +210,7 @@ impl DeviceClock {
         self.add_upper_bound(t1, t2);
     }
 
-    pub(crate) fn add_upper_bound(&mut self, t1: Instant, t2: SysTime) {
+    pub(crate) fn add_upper_bound(&mut self, t1: T::Instant, t2: SysTime) {
         let host_ns = self.host_ns(t1);
         self.negated_upper_bounds.insert(OffsetSample {
             host_ns,
@@ -176,17 +222,20 @@ impl DeviceClock {
     fn estimated_offset_at(&self, host_ns: i128) -> Option<i128> {
         let lower = &self.lower_bounds;
         let negated_upper = &self.negated_upper_bounds;
-        let (first_lower, last_lower) = (lower.samples.front()?, lower.samples.back()?);
+        let (first_lower, last_lower) = (
+            lower.samples.as_slice().first()?,
+            lower.samples.as_slice().last()?,
+        );
         let (first_upper, last_upper) = (
-            negated_upper.samples.front()?,
-            negated_upper.samples.back()?,
+            negated_upper.samples.as_slice().first()?,
+            negated_upper.samples.as_slice().last()?,
         );
         let interleaved =
             first_lower.host_ns < last_upper.host_ns && first_upper.host_ns < last_lower.host_ns;
         if lower.spans_rate_window() && negated_upper.spans_rate_window() && interleaved {
             return centre_of_widest_band(
-                &lower.upper_hull(),
-                &negated(negated_upper.upper_hull()),
+                lower.upper_hull().as_slice(),
+                negated(negated_upper.upper_hull()).as_slice(),
                 host_ns,
             );
         }
@@ -194,8 +243,8 @@ impl DeviceClock {
             .then(|| (last_lower.offset_ns - last_upper.offset_ns) / 2)
     }
 
-    pub(crate) fn at(&self, host: Instant) -> Option<SysTime> {
-        let host_ns = signed_ns_since(self.origin?, host);
+    pub(crate) fn at(&self, host: T::Instant) -> Option<SysTime> {
+        let host_ns = T::signed_nanos_between(self.origin?, host);
         let device_ns = host_ns + self.estimated_offset_at(host_ns)?;
         Some(SysTime::from_nanos(
             u64::try_from(device_ns.max(0)).unwrap_or(u64::MAX),
@@ -204,13 +253,17 @@ impl DeviceClock {
 
     #[cfg(test)]
     pub(crate) fn upper_bound_buckets(&self) -> usize {
-        self.negated_upper_bounds.samples.len()
+        self.negated_upper_bounds.samples.len
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    type DeviceClock = super::DeviceClock<crate::udp::TokioUdpTransport>;
 
     const ELAPSED: Duration = Duration::from_millis(3);
     const FLIGHT: Duration = Duration::from_micros(20);
@@ -403,5 +456,17 @@ mod tests {
         clock.add_upper_bound(host, device(D));
         clock.add_lower_bound(device(D), host + FLIGHT * 2);
         assert_eq!(clock.at(host + FLIGHT * 2), Some(device(D) + FLIGHT));
+    }
+
+    #[test]
+    fn a_full_window_keeps_one_sample_per_bucket_within_the_capacity() {
+        let host = Instant::now();
+        let mut clock = DeviceClock::default();
+        let mut most = 0;
+        for ms in (0..20_000).step_by(10) {
+            clock.add_upper_bound(host + Duration::from_millis(ms), device_at(ms));
+            most = most.max(clock.upper_bound_buckets());
+        }
+        assert_eq!(most, SAMPLES_MAX - 1);
     }
 }

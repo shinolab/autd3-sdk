@@ -6,11 +6,10 @@ pub(crate) mod open;
 pub use exec_at::ExecAt;
 pub use inflight::InflightFrames;
 
-use std::collections::VecDeque;
-use std::mem::DropGuard;
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use alloc::collections::VecDeque;
+use alloc::{vec, vec::Vec};
+use core::mem::DropGuard;
+use core::sync::atomic::{AtomicU16, Ordering};
 
 use autd3_cpu_wire::payload::{
     FirmwareInfo, ReadSyncPsStatsPayload, ReadTdcPayload, SyncPsStats, TDC_CHUNK_SAMPLES,
@@ -18,7 +17,7 @@ use autd3_cpu_wire::payload::{
 };
 use autd3_cpu_wire::udp::{Flags, Kind};
 use autd3_cpu_wire::update::RunningImage;
-use autd3_rs_core::{MAX_DEVICES, MAX_INFLIGHT};
+use autd3_rs_core::MAX_INFLIGHT;
 use zerocopy::little_endian::U16;
 use zerocopy::{FromBytes, FromZeros, IntoBytes, TryFromBytes};
 
@@ -28,35 +27,69 @@ use crate::datagram::{Datagram, Frame, Frames};
 use crate::error::{Error, PayloadError};
 use crate::firmware_version::FirmwareVersion;
 use crate::geometry::Geometry;
+use crate::lock::Lock;
 use crate::protocol::{Cmd, DeviceErrorCode, FrameHeader, PAYLOAD_BYTES};
 use crate::response::Response;
 use crate::sync_ps::TdcCapture;
-use crate::udp::{Channel, DeviceReply, TransportOption, UdpError};
+use crate::transport::Transport;
+use crate::udp::{Channel, DeviceReply, UdpError};
+#[cfg(feature = "std")]
+use crate::udp::{TokioUdpTransport, TransportOption};
 use crate::value::SysTime;
 
 use device_clock::DeviceClock;
 
 const GRANDMASTER_UNIT_ID: usize = 0;
 
-pub struct Controller {
+#[cfg(feature = "std")]
+pub struct Controller<T: Transport = TokioUdpTransport, const N: usize = 32> {
     geometry: Geometry,
-    channel: Channel,
+    channel: Channel<T>,
     last_msg_id: AtomicU16,
-    device_clock: Mutex<DeviceClock>,
-    frames_awaiting_reply: Mutex<Vec<VecDeque<u16>>>,
+    device_clock: Lock<DeviceClock<T>>,
+    frames_awaiting_reply: Lock<Vec<VecDeque<u16>>>,
 }
 
-impl Controller {
+#[cfg(not(feature = "std"))]
+pub struct Controller<T: Transport, const N: usize> {
+    geometry: Geometry,
+    channel: Channel<T>,
+    last_msg_id: AtomicU16,
+    device_clock: Lock<DeviceClock<T>>,
+    frames_awaiting_reply: Lock<Vec<VecDeque<u16>>>,
+}
+
+#[cfg(feature = "std")]
+impl Controller<TokioUdpTransport> {
     pub async fn open(geometry: &Geometry, option: &TransportOption) -> Result<Self, Error> {
+        let transport = open::open_udp(option, geometry.num_devices()).await?;
+        Self::open_with(geometry, transport, option.sync_on_open).await
+    }
+}
+
+impl<T: Transport, const N: usize> Controller<T, N> {
+    pub async fn open_with(
+        geometry: &Geometry,
+        transport: T,
+        sync_on_open: bool,
+    ) -> Result<Self, Error> {
+        let () = Response::<N>::CAPACITY_FITS;
         let mut device_clock = DeviceClock::default();
-        let channel = open::open(option, geometry.num_devices(), &mut device_clock).await?;
+        let channel = open::open(
+            Channel::new(transport),
+            sync_on_open,
+            geometry.num_devices(),
+            N,
+            &mut device_clock,
+        )
+        .await?;
         tracing::info!(num_devices = geometry.num_devices(), "controller opened");
         Ok(Self {
             geometry: geometry.clone(),
             channel,
             last_msg_id: AtomicU16::new(0),
-            device_clock: Mutex::new(device_clock),
-            frames_awaiting_reply: Mutex::new(vec![VecDeque::new(); geometry.num_devices()]),
+            device_clock: Lock::new(device_clock),
+            frames_awaiting_reply: Lock::new(vec![VecDeque::new(); geometry.num_devices()]),
         })
     }
 
@@ -70,17 +103,14 @@ impl Controller {
         &self.geometry
     }
 
-    fn device_clock(&self) -> std::sync::MutexGuard<'_, DeviceClock> {
-        self.device_clock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn device_clock(&self) -> impl core::ops::DerefMut<Target = DeviceClock<T>> + '_ {
+        self.device_clock.lock()
     }
 
     #[must_use]
     pub fn most_frames_awaiting_reply(&self) -> usize {
         self.frames_awaiting_reply
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(VecDeque::len)
             .max()
@@ -95,10 +125,10 @@ impl Controller {
     }
 
     pub fn device_time_now(&self) -> Result<SysTime, Error> {
-        self.device_time_at(Instant::now())
+        self.device_time_at(self.channel.transport().now())
     }
 
-    pub fn device_time_at(&self, host: Instant) -> Result<SysTime, Error> {
+    pub fn device_time_at(&self, host: T::Instant) -> Result<SysTime, Error> {
         self.device_clock().at(host).ok_or(Error::DeviceTimeUnknown)
     }
 
@@ -113,12 +143,8 @@ impl Controller {
         Ok(())
     }
 
-    fn check_and_observe(&self, reply: &DeviceReply, received_at: Instant) -> Result<(), Error> {
-        if let Some(awaiting) = self
-            .frames_awaiting_reply
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(reply.device)
+    fn check_and_observe(&self, reply: &DeviceReply, received_at: T::Instant) -> Result<(), Error> {
+        if let Some(awaiting) = self.frames_awaiting_reply.lock().get_mut(reply.device)
             && let Some(answered) = awaiting.iter().position(|&id| id == reply.msg_id)
         {
             awaiting.drain(..=answered);
@@ -141,14 +167,17 @@ impl Controller {
         Ok(())
     }
 
-    async fn send_and_collect(&self, frame: Frame<'_>) -> Result<Response, Error> {
+    async fn send_and_collect(&self, frame: Frame<'_>) -> Result<Response<N>, Error> {
         self.discard_unread_replies()?;
         self.wait_for_device_queue_room().await?;
         let msg_id = self.send_frame(frame, ExecAt::Immediate).await?;
         self.collect(msg_id).await
     }
 
-    pub fn send<C: Command>(&self, cmd: C) -> impl Future<Output = Result<(), Error>> + use<'_, C> {
+    pub fn send<C: Command>(
+        &self,
+        cmd: C,
+    ) -> impl Future<Output = Result<(), Error>> + use<'_, C, T, N> {
         let frames = Frames::encode(&self.geometry, cmd);
         async move {
             for frame in &frames? {
@@ -171,18 +200,12 @@ impl Controller {
         for device in (0..self.channel.num_devices()).rev() {
             if device == GRANDMASTER_UNIT_ID {
                 self.device_clock()
-                    .record_sent_to_grandmaster(msg_id, Instant::now());
+                    .record_sent_to_grandmaster(msg_id, self.channel.transport().now());
             }
             let awaiting_reply = matches!(kind, Kind::Frame).then(|| {
-                self.frames_awaiting_reply
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)[device]
-                    .push_back(msg_id);
+                self.frames_awaiting_reply.lock()[device].push_back(msg_id);
                 DropGuard::new((), |()| {
-                    let mut frames_awaiting_reply = self
-                        .frames_awaiting_reply
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let mut frames_awaiting_reply = self.frames_awaiting_reply.lock();
                     let awaiting = &mut frames_awaiting_reply[device];
                     if let Some(unsent) = awaiting.iter().rposition(|&id| id == msg_id) {
                         awaiting.remove(unsent);
@@ -232,10 +255,10 @@ impl Controller {
         }
         let now = match exec {
             ExecAt::Immediate => None,
-            ExecAt::At(_) => self.device_clock().at(Instant::now()),
+            ExecAt::At(_) => self.device_time_now().ok(),
         };
         let exec_at = exec_at::schedule(exec, now)?;
-        let mut headers = [FrameHeader::new_zeroed(); MAX_DEVICES];
+        let mut headers = [FrameHeader::new_zeroed(); N];
         for (header, datagram) in headers.iter_mut().zip(datagrams) {
             *header = FrameHeader {
                 padding: 0,
@@ -266,7 +289,7 @@ impl Controller {
         Ok(reply)
     }
 
-    pub async fn collect(&self, msg_id: u16) -> Result<Response, Error> {
+    pub async fn collect(&self, msg_id: u16) -> Result<Response<N>, Error> {
         let mut response = Response::for_devices(self.num_devices());
         while !response.has_all_replies() {
             let reply = self.recv().await?;
@@ -302,7 +325,7 @@ impl Controller {
             .map(|reply| match DeviceErrorCode::from_u8(reply.status) {
                 Some(DeviceErrorCode::UnknownCmd) => Ok(None),
                 Some(DeviceErrorCode::None) => reply
-                    .data
+                    .data()
                     .first()
                     .map(|&raw| Some(RunningImage::from_u8(raw).unwrap_or(RunningImage::Unknown)))
                     .ok_or(Error::UnexpectedReply {
@@ -486,9 +509,12 @@ pub(crate) mod tests {
         let Err(Error::Network(cause)) = controller.send(Nop).await else {
             panic!("a send to a closed port fails with a network error");
         };
-        let UdpError::Io(e) = &cause else {
+        let UdpError::Transport(e) = &cause else {
             panic!("the network error carries the socket error");
         };
+        let e = e
+            .downcast_ref::<std::io::Error>()
+            .expect("the socket error is an io::Error");
         assert!(matches!(
             e.kind(),
             std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset
@@ -623,7 +649,7 @@ pub(crate) mod tests {
         let response = controller.collect(msg_id).await.unwrap();
 
         assert_eq!(response.replies()[0].status, 0x02);
-        assert_eq!(response.replies()[0].data, [9]);
+        assert_eq!(response.replies()[0].data(), [9]);
     }
 
     #[tokio::test]
@@ -636,24 +662,23 @@ pub(crate) mod tests {
 
         let received = controller.recv().await.unwrap();
 
-        assert_eq!(
-            received,
-            DeviceReply {
-                device: 0,
-                msg_id,
-                status: 0x03,
-                flags,
-                unit_id: 0,
-                sys_time: 0,
-                rx_sys_time: 0,
-                telemetry: Telemetry {
-                    exec_late: 6,
-                    ..Telemetry::default()
-                },
-                fpga_state: FpgaState(0x10),
-                data: vec![1, 2],
-            }
-        );
+        let mut expected = DeviceReply {
+            device: 0,
+            msg_id,
+            status: 0x03,
+            flags,
+            unit_id: 0,
+            sys_time: 0,
+            rx_sys_time: 0,
+            telemetry: Telemetry {
+                exec_late: 6,
+                ..Telemetry::default()
+            },
+            fpga_state: FpgaState(0x10),
+            ..DeviceReply::default()
+        };
+        expected.set_data(&[1, 2]);
+        assert_eq!(received, expected);
     }
 
     #[tokio::test]

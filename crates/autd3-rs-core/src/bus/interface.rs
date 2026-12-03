@@ -1,4 +1,5 @@
-use std::net::SocketAddrV6;
+use alloc::string::String;
+use core::net::SocketAddrV6;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

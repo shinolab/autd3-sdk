@@ -165,6 +165,22 @@ pub(crate) fn run_rust(root: &Path, cmd: &RustCmd) -> Result<()> {
                     "--no-default-features",
                     "--all-targets",
                 ],
+            )?;
+            cargo_clippy(
+                root,
+                &[
+                    "-p",
+                    "autd3-rs-core",
+                    "-p",
+                    "autd3-rs",
+                    "--no-default-features",
+                    "--target",
+                    "thumbv7em-none-eabihf",
+                ],
+            )?;
+            cargo_clippy(
+                &root.join("recipes/nucleo-f439zi-embassy"),
+                &["--locked"],
             )
         }
         RustCmd::Format { fix } => cargo_fmt(root, &["--all"], *fix),

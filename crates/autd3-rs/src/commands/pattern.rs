@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use autd3_cpu_wire::layout::PATTERN_RAW_DATA_LEN;
 use autd3_cpu_wire::payload::WritePatternFusedPayload;
 
