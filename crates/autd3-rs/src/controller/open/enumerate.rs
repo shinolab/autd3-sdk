@@ -67,14 +67,15 @@ impl<T: Transport> Enumerator<'_, T> {
         &mut self,
         dst: SocketAddrV6,
         kind: Kind,
+        unit_id: usize,
         body: &[u8],
-    ) -> Result<Option<ControlResponse>, UdpError> {
-        for _ in 0..10 {
+    ) -> Result<ControlResponse, UdpError> {
+        loop {
             if let Some(response) = self.request_once(dst, kind, body).await? {
-                return Ok(Some(response));
+                return Ok(response);
             }
+            tracing::warn!(?kind, unit_id, "no reply; retrying");
         }
-        Ok(None)
     }
 
     async fn reset_all_unit_ids(&mut self) -> Result<(), UdpError> {
@@ -123,26 +124,28 @@ impl<T: Transport> Enumerator<'_, T> {
             unit_id: unit_id as u8,
             role: role.as_u8(),
         };
-        if let Some(response) = self
-            .exchange_with_retries(discovered, Kind::AssignId, body.as_bytes())
-            .await?
-        {
-            response.check_status(Kind::AssignId, unit_id)?;
-            return Ok(response.src);
-        }
-        self.request_all_devices(Kind::ReadUnitInfo, None)
-            .await?
-            .into_iter()
-            .find(|r| {
-                UnitInfo::read_from_prefix(&r.body).is_ok_and(|(info, _)| {
-                    usize::from(info.unit_id) == unit_id && info.flags.contains(Flags::ASSIGNED)
+        loop {
+            if let Some(response) = self
+                .request_once(discovered, Kind::AssignId, body.as_bytes())
+                .await?
+            {
+                response.check_status(Kind::AssignId, unit_id)?;
+                return Ok(response.src);
+            }
+            if let Some(assigned) = self
+                .request_all_devices(Kind::ReadUnitInfo, None)
+                .await?
+                .into_iter()
+                .find(|r| {
+                    UnitInfo::read_from_prefix(&r.body).is_ok_and(|(info, _)| {
+                        usize::from(info.unit_id) == unit_id && info.flags.contains(Flags::ASSIGNED)
+                    })
                 })
-            })
-            .map(|r| r.src)
-            .ok_or(UdpError::NoResponse {
-                kind: Kind::AssignId,
-                unit_id,
-            })
+            {
+                return Ok(assigned.src);
+            }
+            tracing::warn!(kind = ?Kind::AssignId, unit_id, "no reply; retrying");
+        }
     }
 
     async fn unblock_downstream(
@@ -151,12 +154,8 @@ impl<T: Transport> Enumerator<'_, T> {
         unit_id: usize,
     ) -> Result<bool, UdpError> {
         let response = self
-            .exchange_with_retries(addr, Kind::UnblockDownstream, &[])
-            .await?
-            .ok_or(UdpError::NoResponse {
-                kind: Kind::UnblockDownstream,
-                unit_id,
-            })?;
+            .exchange_with_retries(addr, Kind::UnblockDownstream, unit_id, &[])
+            .await?;
         response.check_status(Kind::UnblockDownstream, unit_id)?;
         Ok(UnblockReply::read_from_prefix(&response.body)
             .is_ok_and(|(reply, _)| reply.downstream_link != 0))
@@ -224,16 +223,13 @@ impl<T: Transport> Enumerator<'_, T> {
 
     async fn verify_assignments(&mut self, device_addrs: &[SocketAddrV6]) -> Result<(), UdpError> {
         let mut answered = vec![false; device_addrs.len()];
-        for _ in 0..3 {
+        loop {
             self.verify_assignments_once(device_addrs, &mut answered)
                 .await?;
-            if answered.iter().all(|&answered| answered) {
+            let Some(missing) = answered.iter().position(|answered| !answered) else {
                 return Ok(());
-            }
-        }
-        match answered.iter().position(|answered| !answered) {
-            Some(missing) => Err(UdpError::MissingUnit(missing)),
-            None => Ok(()),
+            };
+            tracing::warn!(unit_id = missing, "no reply to the cross-check; retrying");
         }
     }
 
@@ -274,12 +270,13 @@ impl<T: Transport> Enumerator<'_, T> {
         };
         let sent_at = self.channel.transport().now();
         let response = self
-            .exchange_with_retries(grandmaster, Kind::SetTime, body.as_bytes())
-            .await?
-            .ok_or(UdpError::NoResponse {
-                kind: Kind::SetTime,
-                unit_id: GRANDMASTER_UNIT_ID,
-            })?;
+            .exchange_with_retries(
+                grandmaster,
+                Kind::SetTime,
+                GRANDMASTER_UNIT_ID,
+                body.as_bytes(),
+            )
+            .await?;
         response.check_status(Kind::SetTime, GRANDMASTER_UNIT_ID)?;
         device_clock.add_upper_bound(sent_at, DEVICE_TIME_AT_OPEN);
         device_clock.add_lower_bound(DEVICE_TIME_AT_OPEN, self.channel.transport().now());
