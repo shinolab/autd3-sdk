@@ -3,6 +3,7 @@ use crate::commands::operation::{Distribution, Operation};
 use crate::error::{Error, PayloadError};
 use crate::geometry::Geometry;
 use crate::protocol::{Cmd, PAYLOAD_BYTES};
+use alloc::vec::Vec;
 use autd3_rs_core::MAX_DEVICES;
 
 use super::expansion::Expansion;

@@ -39,7 +39,10 @@ categories = ["science"]
 
 [workspace.dependencies]
 approx = { version = "0.5.1", default-features = false, features = ["std"] }
-nalgebra = { version = "0.35.0", default-features = false, features = ["std"] }
+nalgebra = { version = "0.35.0", default-features = false, features = [
+    "alloc",
+    "libm",
+] }
 num-integer = { version = "0.1.47", default-features = false }
 rstest = { version = "0.28.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
@@ -95,7 +98,7 @@ winreg = { version = "0.56.0", default-features = false }
 autd3-rs = { version = "0.15.0", path = "crates/autd3-rs" }
 autd3-cpu-wire = { version = "0.15.0", path = "firmware/cpu/wire" }
 autd3-cpu-fw = { version = "0.15.0", path = "firmware/cpu/fw" }
-autd3-rs-core = { version = "0.15.0", path = "crates/autd3-rs-core" }
+autd3-rs-core = { version = "0.15.0", path = "crates/autd3-rs-core", default-features = false }
 autd3-firmware-writer = { path = "tools/firmware-writer" }
 autd3-rs-firmware-emulator = { version = "0.15.0", path = "crates/autd3-rs-firmware-emulator" }
 autd3-rs-pattern = { version = "0.15.0", path = "crates/autd3-rs-pattern" }

@@ -4,6 +4,7 @@ use crate::error::{Error, PayloadError};
 use crate::geometry::Device;
 use crate::protocol::Cmd;
 use crate::value::{Intensity, PatternBank, PatternIntensity, Phase};
+use alloc::vec::Vec;
 
 use super::{Distribution, Operation, checked_device_row, set_cmd, write_header};
 use autd3_cpu_wire::layout::{PATTERN_RAW_DATA_LEN, PATTERN_RAW_MAX_COUNT};

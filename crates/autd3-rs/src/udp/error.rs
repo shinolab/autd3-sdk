@@ -1,12 +1,15 @@
-use std::net::SocketAddrV6;
+use alloc::string::String;
+use core::net::SocketAddrV6;
 
 use autd3_cpu_wire::udp::Kind;
+
+use crate::transport::TransportError;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum UdpError {
     #[error("{0}")]
-    Io(#[from] std::io::Error),
+    Transport(#[source] TransportError),
     #[error("no interface has an AUTD3 device answering ReadUnitInfo")]
     NoInterfaceFound,
     #[error("interface {0} does not exist or has no IPv6 link-local address")]
@@ -36,11 +39,24 @@ pub enum UdpError {
     UnexpectedUnit { unit_id: usize, addr: SocketAddrV6 },
     #[error("unit {0} did not answer the cross-check")]
     MissingUnit(usize),
-    #[error("the number of devices must be 1..=128, but {0} was given")]
-    InvalidDeviceCount(usize),
+    #[error("the number of devices must be 1..={max}, but {num_devices} was given")]
+    InvalidDeviceCount { num_devices: usize, max: usize },
     #[error("the frame could not be sent to device {device}: {source}")]
     Unsent {
         device: usize,
-        source: std::io::Error,
+        source: TransportError,
     },
+}
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for UdpError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Transport(e.into())
+    }
+}
+
+impl From<TransportError> for UdpError {
+    fn from(e: TransportError) -> Self {
+        Self::Transport(e)
+    }
 }

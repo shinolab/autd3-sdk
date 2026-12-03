@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use autd3_cpu_wire::udp::Flags;
 use autd3_rs_core::{DeviceState, MAX_DEVICES};
 
@@ -5,23 +6,40 @@ use crate::device_status::DeviceStatus;
 use crate::error::Error;
 use crate::udp::DeviceReply;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Response {
+#[cfg(feature = "std")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response<const N: usize = 32> {
     num_devices: usize,
     replied_devices: u128,
-    replies: Vec<DeviceReply>,
+    replies: [DeviceReply; N],
+}
+
+#[cfg(not(feature = "std"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response<const N: usize> {
+    num_devices: usize,
+    replied_devices: u128,
+    replies: [DeviceReply; N],
 }
 
 const _: () = assert!(MAX_DEVICES <= u128::BITS as usize);
 
-impl Response {
+impl<const N: usize> Default for Response<N> {
+    fn default() -> Self {
+        Self::for_devices(0)
+    }
+}
+
+impl<const N: usize> Response<N> {
+    pub(crate) const CAPACITY_FITS: () = assert!(N <= MAX_DEVICES);
+
     #[must_use]
     pub(crate) fn for_devices(num_devices: usize) -> Self {
-        let num_devices = num_devices.min(MAX_DEVICES);
+        let () = Self::CAPACITY_FITS;
         Self {
-            num_devices,
+            num_devices: num_devices.min(N),
             replied_devices: 0,
-            replies: Vec::with_capacity(num_devices),
+            replies: [DeviceReply::default(); N],
         }
     }
 
@@ -30,26 +48,22 @@ impl Response {
             return;
         }
         self.replied_devices |= 1 << reply.device;
-        self.replies.push(reply);
-        if self.has_all_replies() {
-            self.replies
-                .sort_unstable_by_key(|recorded| recorded.device);
-        }
+        self.replies[reply.device] = reply;
     }
 
     #[must_use]
     pub(crate) fn has_all_replies(&self) -> bool {
-        self.replies.len() == self.num_devices
+        self.replied_devices.count_ones() as usize == self.num_devices
     }
 
     pub(crate) fn parse_each_device<T>(
         &self,
         parse: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<Vec<T>, Error> {
-        self.replies
+        self.replies()
             .iter()
             .map(|reply| {
-                parse(&reply.data).ok_or(Error::UnexpectedReply {
+                parse(reply.data()).ok_or(Error::UnexpectedReply {
                     device: reply.device,
                 })
             })
@@ -58,12 +72,12 @@ impl Response {
 
     #[must_use]
     pub fn replies(&self) -> &[DeviceReply] {
-        &self.replies
+        &self.replies[..self.num_devices]
     }
 
     #[must_use]
     pub fn device_status(&self) -> Vec<DeviceStatus> {
-        self.replies
+        self.replies()
             .iter()
             .map(|reply| DeviceStatus {
                 state: if reply.flags.contains(Flags::PTP_LOCKED | Flags::SYNC_READY) {
@@ -78,7 +92,7 @@ impl Response {
     }
 
     pub fn check(&self) -> Result<(), Error> {
-        match self.replies.iter().find(|reply| reply.status != 0) {
+        match self.replies().iter().find(|reply| reply.status != 0) {
             None => Ok(()),
             Some(reply) => Err(Error::DeviceError {
                 device: reply.device,
@@ -91,22 +105,17 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fpga_state::FpgaState;
-    use crate::telemetry::Telemetry;
 
     fn reply(device: usize, status: u8, flags: Flags, data: &[u8]) -> DeviceReply {
-        DeviceReply {
+        let mut reply = DeviceReply {
             device,
             msg_id: 1,
             status,
             flags,
-            unit_id: 0,
-            sys_time: 0,
-            rx_sys_time: 0,
-            telemetry: Telemetry::default(),
-            fpga_state: FpgaState::default(),
-            data: data.to_vec(),
-        }
+            ..DeviceReply::default()
+        };
+        reply.set_data(data);
+        reply
     }
 
     fn replied(num_devices: usize, replies: &[(usize, u8, &[u8])]) -> Response {
@@ -151,7 +160,7 @@ mod tests {
 
     #[test]
     fn the_device_status_follows_the_flags_of_each_reply() {
-        let mut response = Response::for_devices(3);
+        let mut response = Response::<3>::for_devices(3);
         response.record_reply(reply(
             0,
             0,

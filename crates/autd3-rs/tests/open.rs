@@ -2,7 +2,7 @@ mod common;
 
 use autd3_rs::commands::Nop;
 use autd3_rs::udp::{TransportOption, UdpError};
-use autd3_rs::{Controller, Error, FirmwareVersion};
+use autd3_rs::{Controller, Error, FirmwareVersion, MAX_DEVICES};
 
 use common::{emulator, geometry, open_with, option, udp_error};
 
@@ -22,7 +22,10 @@ async fn an_empty_geometry_is_rejected() {
 
     assert!(matches!(
         udp_error(&error),
-        Some(UdpError::InvalidDeviceCount(0))
+        Some(UdpError::InvalidDeviceCount {
+            num_devices: 0,
+            max: MAX_DEVICES
+        })
     ));
 }
 

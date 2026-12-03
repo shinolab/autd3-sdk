@@ -5,8 +5,8 @@ pub enum DeviceState {
     Syncing,
 }
 
-impl std::fmt::Display for DeviceState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for DeviceState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             DeviceState::Ready => write!(f, "READY"),
             DeviceState::Syncing => write!(f, "SYNCING"),

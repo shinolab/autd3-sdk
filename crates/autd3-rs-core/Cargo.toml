@@ -15,7 +15,9 @@ categories.workspace = true
 all-features = true
 
 [features]
-serde = ["dep:serde", "dep:serde_json"]
+default = ["std"]
+std = ["nalgebra/std", "thiserror/std"]
+serde = ["std", "dep:serde", "dep:serde_json"]
 
 [lib]
 bench = false

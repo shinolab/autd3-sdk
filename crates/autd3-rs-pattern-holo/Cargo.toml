@@ -18,7 +18,7 @@ all-features = true
 bench = false
 
 [dependencies]
-autd3-rs-core.workspace = true
+autd3-rs-core = { workspace = true, features = ["std"] }
 nalgebra.workspace = true
 thiserror.workspace = true
 

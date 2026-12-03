@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use autd3_cpu_wire::fpga_params::NUM_TRANSDUCERS;
 use autd3_cpu_wire::payload::PhaseCorrPayload;
 use zerocopy::IntoBytes;

@@ -1777,12 +1777,12 @@ pub unsafe extern "C" fn autd3_device_reply_get(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn autd3_device_reply_data_len(reply: *const DeviceReply) -> usize {
-    unsafe { handle_ref(reply) }.map_or(0, |r| r.data.len())
+    unsafe { handle_ref(reply) }.map_or(0, |r| r.data().len())
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn autd3_device_reply_data(reply: *const DeviceReply) -> *const u8 {
-    unsafe { handle_ref(reply) }.map_or(std::ptr::null(), |r| r.data.as_ptr())
+    unsafe { handle_ref(reply) }.map_or(std::ptr::null(), |r| r.data().as_ptr())
 }
 
 #[unsafe(no_mangle)]
@@ -2360,18 +2360,17 @@ mod tests {
         telemetry.sync_resync = 8;
         telemetry.cpu_watchdog = 10;
         telemetry.boot_failure = 9;
-        let reply = into_handle(DeviceReply {
-            device: 3,
-            msg_id: 0x1234,
-            status: 5,
-            flags: autd3_rs::udp::Flags::ASSIGNED | autd3_rs::udp::Flags::FAILSAFE,
-            unit_id: 3,
-            sys_time: 0x0102_0304_0506_0708,
-            rx_sys_time: 0,
-            telemetry,
-            fpga_state: FpgaState(0x42),
-            data: vec![1, 2, 3],
-        });
+        let mut reply = DeviceReply::default();
+        reply.device = 3;
+        reply.msg_id = 0x1234;
+        reply.status = 5;
+        reply.flags = autd3_rs::udp::Flags::ASSIGNED | autd3_rs::udp::Flags::FAILSAFE;
+        reply.unit_id = 3;
+        reply.sys_time = 0x0102_0304_0506_0708;
+        reply.telemetry = telemetry;
+        reply.fpga_state = FpgaState(0x42);
+        reply.set_data(&[1, 2, 3]);
+        let reply = into_handle(reply);
 
         let mut out = std::mem::MaybeUninit::<Autd3DeviceReply>::uninit();
         assert_eq!(AUTD3_OK, unsafe {

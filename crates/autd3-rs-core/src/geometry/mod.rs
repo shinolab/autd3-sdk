@@ -1,3 +1,4 @@
+use alloc::{vec, vec::Vec};
 mod autd3;
 mod device;
 #[cfg(feature = "serde")]

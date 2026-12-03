@@ -21,3 +21,18 @@ It raises the calling thread to `SCHED_FIFO` 80 on Linux (needs root or an `rtpr
 ```sh
 cargo xtask rust recipe cyclic --sudo -- --interface eth0 --devices 2 --period 1ms --lead 2ms
 ```
+
+## `nucleo-f439zi-embassy`
+
+Runs `Controller` on a NUCLEO-F439ZI with embassy-net.
+
+`EmbassyNetTransport` implements `Transport` over an embassy-net `UdpSocket` on a static link-local address derived from the chip UID.
+It opens `NUM_DEVICES` devices on the on-board Ethernet, reads their firmware versions over defmt RTT and sends `Clear` and `Synchronize`.
+A separate task then sends a heartbeat every second without waiting for its replies, while the main loop moves a full-intensity focus around a 30 mm radius circle 150 mm above the geometry center in 100 steps, sending a `Pattern` and then waiting 10 ms at each step.
+
+```sh
+cd recipes/nucleo-f439zi-embassy
+cargo run --release
+```
+
+([`probe-rs`](https://probe.rs/) is required.)

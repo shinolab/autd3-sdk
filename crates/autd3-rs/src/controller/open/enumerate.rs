@@ -1,12 +1,14 @@
-use std::net::SocketAddrV6;
-use std::time::{Duration, Instant};
+use alloc::{vec, vec::Vec};
+use core::net::SocketAddrV6;
+use core::time::Duration;
 
 use autd3_cpu_wire::udp::{AssignIdBody, Flags, Kind, Role, SetTimeBody, UnblockReply, UnitInfo};
 use autd3_rs_core::value::SysTime;
 use zerocopy::little_endian::U64;
 use zerocopy::{FromBytes, IntoBytes};
 
-use crate::udp::{Channel, ControlResponse, TransportOption, UdpError, same_endpoint};
+use crate::transport::Transport;
+use crate::udp::{Channel, ControlResponse, UdpError, same_endpoint};
 
 use crate::controller::GRANDMASTER_UNIT_ID;
 use crate::controller::device_clock::DeviceClock;
@@ -15,12 +17,12 @@ pub(super) const REQUEST_REPLY_WAIT: Duration = Duration::from_millis(200);
 const RESET_SETTLE: Duration = Duration::from_millis(100);
 const DEVICE_TIME_AT_OPEN: SysTime = SysTime::ZERO;
 
-struct Enumerator<'a> {
-    channel: &'a Channel,
+struct Enumerator<'a, T> {
+    channel: &'a Channel<T>,
     last_msg_id: u16,
 }
 
-impl Enumerator<'_> {
+impl<T: Transport> Enumerator<'_, T> {
     async fn send_request(
         &mut self,
         dst: SocketAddrV6,
@@ -67,7 +69,7 @@ impl Enumerator<'_> {
         kind: Kind,
         body: &[u8],
     ) -> Result<Option<ControlResponse>, UdpError> {
-        for _ in 0..3 {
+        for _ in 0..10 {
             if let Some(response) = self.request_once(dst, kind, body).await? {
                 return Ok(Some(response));
             }
@@ -78,7 +80,7 @@ impl Enumerator<'_> {
     async fn reset_all_unit_ids(&mut self) -> Result<(), UdpError> {
         let replies = self.request_all_devices(Kind::ResetId, None).await?;
         tracing::debug!(replies = replies.len(), "reset the unit ids");
-        tokio::time::sleep(RESET_SETTLE).await;
+        self.channel.transport().sleep(RESET_SETTLE).await;
         Ok(())
     }
 
@@ -170,7 +172,10 @@ impl Enumerator<'_> {
                 if device_addrs.len() >= num_devices {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                self.channel
+                    .transport()
+                    .sleep(Duration::from_millis(100))
+                    .await;
                 continue;
             };
             if device_addrs.len() >= num_devices {
@@ -213,7 +218,7 @@ impl Enumerator<'_> {
             tracing::debug!(%addr, "releasing a unit left assigned by a previous enumeration");
             self.request_once(addr, Kind::ResetId, &[]).await?;
         }
-        tokio::time::sleep(RESET_SETTLE).await;
+        self.channel.transport().sleep(RESET_SETTLE).await;
         Ok(true)
     }
 
@@ -262,12 +267,12 @@ impl Enumerator<'_> {
     async fn set_time(
         &mut self,
         grandmaster: SocketAddrV6,
-        device_clock: &mut DeviceClock,
+        device_clock: &mut DeviceClock<T>,
     ) -> Result<(), UdpError> {
         let body = SetTimeBody {
             sys_time: U64::new(DEVICE_TIME_AT_OPEN.sys_time()),
         };
-        let sent_at = Instant::now();
+        let sent_at = self.channel.transport().now();
         let response = self
             .exchange_with_retries(grandmaster, Kind::SetTime, body.as_bytes())
             .await?
@@ -277,7 +282,7 @@ impl Enumerator<'_> {
             })?;
         response.check_status(Kind::SetTime, GRANDMASTER_UNIT_ID)?;
         device_clock.add_upper_bound(sent_at, DEVICE_TIME_AT_OPEN);
-        device_clock.add_lower_bound(DEVICE_TIME_AT_OPEN, Instant::now());
+        device_clock.add_lower_bound(DEVICE_TIME_AT_OPEN, self.channel.transport().now());
         Ok(())
     }
 
@@ -308,16 +313,19 @@ impl Enumerator<'_> {
             if not_ready.is_empty() {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.channel
+                .transport()
+                .sleep(Duration::from_millis(50))
+                .await;
         }
     }
 }
 
-pub(super) async fn bring_up(
-    channel: &Channel,
-    option: &TransportOption,
+pub(super) async fn bring_up<T: Transport>(
+    channel: &Channel<T>,
+    sync_on_open: bool,
     num_devices: usize,
-    device_clock: &mut DeviceClock,
+    device_clock: &mut DeviceClock<T>,
 ) -> Result<Vec<SocketAddrV6>, UdpError> {
     let mut enumerator = Enumerator {
         channel,
@@ -326,7 +334,7 @@ pub(super) async fn bring_up(
     enumerator.reset_all_unit_ids().await?;
     let device_addrs = enumerator.enumerate(num_devices).await?;
     enumerator.verify_assignments(&device_addrs).await?;
-    if !option.sync_on_open {
+    if !sync_on_open {
         tracing::info!(
             units = device_addrs.len(),
             "enumerated the units without synchronizing them"

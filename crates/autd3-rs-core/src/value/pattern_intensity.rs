@@ -1,4 +1,5 @@
 use super::Intensity;
+use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternIntensity<'a> {

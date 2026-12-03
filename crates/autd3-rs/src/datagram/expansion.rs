@@ -29,7 +29,7 @@ impl<'g> Expansion<'g> {
     }
 
     pub fn push<C: Command>(&mut self, cmd: C) -> Result<&mut Self, Error> {
-        tracing::trace!(command = std::any::type_name::<C>(), "expanding command");
+        tracing::trace!(command = core::any::type_name::<C>(), "expanding command");
         cmd.expand(self)?;
         Ok(self)
     }
@@ -73,7 +73,7 @@ impl<'g> Expansion<'g> {
         }
         self.next_frame = end;
         tracing::trace!(
-            command = std::any::type_name::<C>(),
+            command = core::any::type_name::<C>(),
             assigned,
             frames = end - start,
             num_devices = self.geometry.num_devices(),

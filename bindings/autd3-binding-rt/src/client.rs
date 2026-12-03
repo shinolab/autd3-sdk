@@ -273,23 +273,16 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use autd3_rs::udp::Flags;
-    use autd3_rs::{FpgaState, Telemetry};
 
     use super::*;
 
     fn reply(device: usize, msg_id: u16, status: u8) -> DeviceReply {
-        DeviceReply {
-            device,
-            msg_id,
-            status,
-            flags: Flags::ASSIGNED,
-            unit_id: 0,
-            sys_time: 0,
-            rx_sys_time: 0,
-            telemetry: Telemetry::default(),
-            fpga_state: FpgaState::default(),
-            data: Vec::new(),
-        }
+        let mut reply = DeviceReply::default();
+        reply.device = device;
+        reply.msg_id = msg_id;
+        reply.status = status;
+        reply.flags = Flags::ASSIGNED;
+        reply
     }
 
     #[test]

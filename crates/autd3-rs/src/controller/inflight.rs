@@ -1,16 +1,26 @@
-use std::collections::VecDeque;
+use alloc::collections::VecDeque;
+#[cfg(feature = "std")]
+use autd3_rs_core::MAX_DEVICES;
 
 use crate::error::Error;
 use crate::response::Response;
+use crate::transport::Transport;
 
 use super::Controller;
 
+#[cfg(feature = "std")]
 #[derive(Debug, Default)]
-pub struct InflightFrames {
-    frames: VecDeque<(u16, Option<Response>)>,
+pub struct InflightFrames<const N: usize = MAX_DEVICES> {
+    frames: VecDeque<(u16, Option<Response<N>>)>,
 }
 
-impl InflightFrames {
+#[cfg(not(feature = "std"))]
+#[derive(Debug, Default)]
+pub struct InflightFrames<const N: usize> {
+    frames: VecDeque<(u16, Option<Response<N>>)>,
+}
+
+impl<const N: usize> InflightFrames<N> {
     pub fn push(&mut self, msg_id: u16) {
         self.frames.push_back((msg_id, None));
     }
@@ -25,12 +35,12 @@ impl InflightFrames {
         self.frames.is_empty()
     }
 
-    pub async fn collect_oldest(
+    pub async fn collect_oldest<T: Transport>(
         &mut self,
-        controller: &Controller,
-    ) -> Result<Option<Response>, Error> {
+        controller: &Controller<T, N>,
+    ) -> Result<Option<Response<N>>, Error> {
         while let Some((_, oldest)) = self.frames.front()
-            && !oldest.as_ref().is_some_and(Response::has_all_replies)
+            && !oldest.as_ref().is_some_and(Response::<N>::has_all_replies)
         {
             let reply = controller.recv().await?;
             if let Some((_, response)) = self

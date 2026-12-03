@@ -1,0 +1,54 @@
+[package]
+name = "autd3-rs-recipe-nucleo-f439zi-embassy"
+version = "0.15.0"
+edition = "2024"
+license = "MIT"
+authors = ["Shun Suzuki <suzuki@hapis.k.u-tokyo.ac.jp>"]
+repository = "https://github.com/shinolab/autd3-sdk"
+description = "autd3-rs Controller on NUCLEO-F439ZI with embassy-net"
+publish = false
+
+[dependencies]
+autd3-rs = { path = "../../crates/autd3-rs", default-features = false }
+cortex-m = { version = "0.7.7", default-features = false, features = [
+    "critical-section-single-core",
+    "inline-asm",
+] }
+cortex-m-rt = { version = "0.7.5", default-features = false }
+defmt = { version = "1.0.1", default-features = false }
+defmt-rtt = { version = "1.0.0", default-features = false }
+embassy-executor = { version = "0.10.0", default-features = false, features = [
+    "platform-cortex-m",
+    "executor-thread",
+    "defmt",
+] }
+embassy-net = { version = "0.9.1", default-features = false, features = [
+    "defmt",
+    "proto-ipv6",
+    "medium-ethernet",
+    "udp",
+] }
+embassy-stm32 = { version = "0.6.0", default-features = false, features = [
+    "defmt",
+    "stm32f439zi",
+    "memory-x",
+    "time-driver-any",
+    "exti",
+    "rt",
+] }
+embassy-time = { version = "0.5.1", default-features = false, features = [
+    "defmt",
+    "tick-hz-1_000_000",
+] }
+libm = { version = "0.2.16", default-features = false }
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+panic-probe = { version = "1.0.0", default-features = false, features = ["print-defmt"] }
+static_cell = { version = "2.1.1", default-features = false }
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+debug = 2
+
+[workspace]

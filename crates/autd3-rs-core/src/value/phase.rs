@@ -44,7 +44,7 @@ impl From<Angle> for Phase {
 
 impl From<Complex<f32>> for Phase {
     fn from(v: Complex<f32>) -> Self {
-        Self::from(v.arg() * rad)
+        Self::from(nalgebra::ComplexField::argument(v) * rad)
     }
 }
 

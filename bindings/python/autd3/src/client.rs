@@ -327,7 +327,7 @@ impl DeviceReply {
 
     #[getter]
     fn data<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.0.data)
+        PyBytes::new(py, self.0.data())
     }
 
     fn __repr__(&self) -> String {
@@ -341,7 +341,7 @@ impl DeviceReply {
             self.0.sys_time,
             Telemetry(self.0.telemetry).__repr__(),
             FpgaState(self.0.fpga_state).__repr__(),
-            self.0.data,
+            self.0.data(),
         )
     }
 }
@@ -478,7 +478,7 @@ pub struct Response(autd3_rs::Response);
 impl Response {
     #[getter]
     fn replies(&self) -> Vec<DeviceReply> {
-        self.0.replies().iter().cloned().map(DeviceReply).collect()
+        self.0.replies().iter().copied().map(DeviceReply).collect()
     }
 
     fn device_status(&self) -> Vec<DeviceStatus> {

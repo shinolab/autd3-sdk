@@ -1,15 +1,24 @@
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
 pub mod commands;
 pub mod error;
 
+#[cfg(feature = "std")]
 mod client;
 mod controller;
 mod datagram;
 mod device_status;
 mod firmware_version;
 mod fpga_state;
+mod lock;
 mod response;
 mod sync_ps;
 mod telemetry;
+mod transport;
 pub mod udp;
 
 mod sealed {
@@ -29,6 +38,7 @@ pub use autd3_rs_core::{
     MAX_INFLIGHT, Point3, Quaternion, UnitQuaternion, UnitVector3, Vector3, Velocity, offset,
     point,
 };
+#[cfg(feature = "std")]
 pub use client::Client;
 pub use controller::{Controller, ExecAt, InflightFrames};
 pub use datagram::{Datagram, Frame, FrameIter, Frames};
@@ -39,4 +49,7 @@ pub use response::Response;
 #[doc(hidden)]
 pub use sync_ps::TdcCapture;
 pub use telemetry::Telemetry;
-pub use udp::{DeviceReply, TransportOption, UdpError};
+pub use transport::{Transport, TransportError};
+pub use udp::{DeviceReply, UdpError};
+#[cfg(feature = "std")]
+pub use udp::{TokioUdpTransport, TransportOption};
