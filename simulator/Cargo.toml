@@ -16,7 +16,7 @@ path = "src/main.rs"
 autd3-cpu-wire = { path = "../firmware/cpu/wire" }
 autd3-rs = { path = "../crates/autd3-rs", default-features = false }
 autd3-rs-firmware-emulator = { path = "../crates/autd3-rs-firmware-emulator", features = ["udp"] }
-eframe = { version = "0.37.0", default-features = false, features = [
+eframe = { version = "0.38.0", default-features = false, features = [
     "wgpu",
     "default_fonts",
     "links",
@@ -26,17 +26,17 @@ eframe = { version = "0.37.0", default-features = false, features = [
 ] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
-glam = { version = "0.34.1", default-features = false, features = ["std", "bytemuck"] }
+glam = { version = "0.34.3", default-features = false, features = ["std", "bytemuck"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
-clap = { version = "4.6.7", default-features = false, features = [
+clap = { version = "4.6.10", default-features = false, features = [
     "std",
     "derive",
     "help",
     "usage",
     "error-context",
 ] }
-anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
+anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
@@ -47,7 +47,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 ] }
 
 [dev-dependencies]
-rstest = { version = "0.28.0", default-features = false }
+rstest = { version = "0.29.1", default-features = false }
 approx = { version = "0.5.1", default-features = false, features = ["std"] }
 
 [lints.rust]
