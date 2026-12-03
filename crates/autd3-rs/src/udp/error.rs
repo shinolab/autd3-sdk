@@ -27,8 +27,6 @@ pub enum UdpError {
         unit_id: usize,
         status: u8,
     },
-    #[error("unit {unit_id} did not answer {kind:?}")]
-    NoResponse { kind: Kind, unit_id: usize },
     #[error(
         "{replies} unassigned devices answered one Discover; a device failed to close its downstream port"
     )]
@@ -37,8 +35,6 @@ pub enum UdpError {
     DeviceCountMismatch { expected: usize, found: usize },
     #[error("an unexpected unit (id {unit_id:#04x}) at {addr} answered the cross-check")]
     UnexpectedUnit { unit_id: usize, addr: SocketAddrV6 },
-    #[error("unit {0} did not answer the cross-check")]
-    MissingUnit(usize),
     #[error("the number of devices must be 1..={max}, but {num_devices} was given")]
     InvalidDeviceCount { num_devices: usize, max: usize },
     #[error("the frame could not be sent to device {device}: {source}")]
