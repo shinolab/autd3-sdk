@@ -44,9 +44,9 @@ nalgebra = { version = "0.35.0", default-features = false, features = [
     "libm",
 ] }
 num-integer = { version = "0.1.47", default-features = false }
-rstest = { version = "0.28.0", default-features = false }
+rstest = { version = "0.29.1", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
-zerocopy = { version = "0.8.63", default-features = false, features = [
+zerocopy = { version = "0.8.66", default-features = false, features = [
     "derive",
 ] }
 crc = { version = "3.4.0", default-features = false }
@@ -54,17 +54,17 @@ bitflags = { version = "2.13.2", default-features = false }
 etherparse = { version = "0.21.1", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
 socket2 = { version = "0.6.5", default-features = false }
-nix = { version = "0.31.3", default-features = false }
-windows-sys = { version = "0.61.2", default-features = false }
+nix = { version = "0.32.0", default-features = false }
+windows-sys = { version = "0.101.0", default-features = false }
 thread-priority = { version = "3.1.1", default-features = false }
-clap = { version = "4.6.7", default-features = false, features = [
+clap = { version = "4.6.10", default-features = false, features = [
     "std",
     "derive",
     "help",
     "usage",
     "error-context",
 ] }
-jiff = { version = "1.0.2", default-features = false }
+jiff = { version = "1.1.0", default-features = false }
 hdrhistogram = { version = "7.6.0", default-features = false }
 if-addrs = { version = "0.15.0", default-features = false }
 indicatif = { version = "0.18.6", default-features = false }
@@ -75,7 +75,7 @@ serde = { version = "1.0.229", default-features = false, features = [
 serde_json = { version = "1.0.154", default-features = false, features = [
     "std",
 ] }
-anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
+anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
     "std",
@@ -85,12 +85,12 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 ] }
 criterion = { version = "0.8.2", default-features = false }
 const_fn = { version = "0.4.12", default-features = false }
-loom = { version = "0.7.2", default-features = false }
-ureq = { version = "3.5.0", default-features = false, features = [
+loom = { version = "0.7.3", default-features = false }
+ureq = { version = "3.5.2", default-features = false, features = [
     "rustls",
     "gzip",
 ] }
-zip = { version = "9.1.1", default-features = false, features = [
+zip = { version = "9.9.0", default-features = false, features = [
     "deflate-flate2-zlib-rs",
 ] }
 winreg = { version = "0.56.0", default-features = false }

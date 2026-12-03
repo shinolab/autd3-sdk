@@ -14,8 +14,8 @@ autd3-rs-pattern = { path = "../../../crates/autd3-rs-pattern" }
 autd3-rs-pattern-holo = { path = "../../../crates/autd3-rs-pattern-holo" }
 autd3-rs-modulation = { path = "../../../crates/autd3-rs-modulation" }
 autd3-rs-emulator = { path = "../../../extras/autd3-rs-emulator" }
-anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
-rand = { version = "0.10.3", default-features = false, features = ["std", "thread_rng"] }
+anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
+rand = { version = "0.10.4", default-features = false, features = ["std", "thread_rng"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
     "std",
     "fmt",

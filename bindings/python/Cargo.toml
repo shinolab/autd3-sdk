@@ -35,7 +35,7 @@ autd3-python-cell = { path = "autd3-python-cell" }
 autd3-python-capsule = { path = "autd3-python-capsule" }
 autd3-binding-rt = { path = "../autd3-binding-rt" }
 bytemuck = { version = "1.25.2", default-features = false }
-zerocopy = { version = "0.8.63", default-features = false }
+zerocopy = { version = "0.8.66", default-features = false }
 self_cell = { version = "1.3.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", default-features = false }
