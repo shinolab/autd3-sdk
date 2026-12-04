@@ -8,8 +8,10 @@ use crate::port::Port;
 use crate::proto::Error;
 
 fn expired(elapsed_ms: Option<u32>, timeout: Option<Duration>) -> bool {
-    timeout
-        .is_some_and(|timeout| elapsed_ms.is_some_and(|ms| u128::from(ms) >= timeout.as_millis()))
+    match (elapsed_ms, timeout) {
+        (Some(elapsed), Some(timeout)) => u128::from(elapsed) >= timeout.as_millis(),
+        _ => false,
+    }
 }
 
 pub(crate) fn host_silent(cpu: &Cpu, config: &CpuConfig) -> bool {
@@ -21,10 +23,10 @@ pub(crate) fn ptp_unlock_expired(cpu: &Cpu, config: &CpuConfig) -> bool {
 }
 
 fn set<P: Port>(port: &mut P, active: bool) {
-    let mut fpga_ctl = fpga::controller(port);
-    let mut ctl = CtlFlags::from_bits_retain(fpga_ctl.read(ADDR_CTL_FLAG));
-    ctl.set(CtlFlags::FAILSAFE, active);
-    fpga_ctl.write(ADDR_CTL_FLAG, ctl.bits());
+    let mut ctl = fpga::controller(port);
+    let mut flag = CtlFlags::from_bits_retain(ctl.read(ADDR_CTL_FLAG));
+    flag.set(CtlFlags::FAILSAFE, active);
+    ctl.write(ADDR_CTL_FLAG, flag.bits());
 }
 
 pub(crate) fn mute<P: Port>(port: &mut P) {
