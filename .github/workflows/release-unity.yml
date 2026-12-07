@@ -52,10 +52,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: $/.github/actions/setup-rust
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
-      - uses: taiki-e/install-action@v2.90.11
+      - uses: taiki-e/install-action@v2.90.13
         with:
           tool: cargo-about,git-cliff
       - name: Download native libs
@@ -99,7 +99,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
