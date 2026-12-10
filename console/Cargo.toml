@@ -21,7 +21,7 @@ eframe = { version = "0.38.0", default-features = false, features = [
     "wayland",
     "x11",
 ] }
-serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 axoupdater = { version = "0.10.3", default-features = false, features = [
     "blocking",
     "github_releases",
@@ -29,7 +29,7 @@ axoupdater = { version = "0.10.3", default-features = false, features = [
 tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
 
 [dev-dependencies]
-serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

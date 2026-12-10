@@ -27,8 +27,8 @@ eframe = { version = "0.38.0", default-features = false, features = [
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 glam = { version = "0.34.3", default-features = false, features = ["std", "bytemuck"] }
-serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 clap = { version = "4.6.10", default-features = false, features = [
     "std",
     "derive",
