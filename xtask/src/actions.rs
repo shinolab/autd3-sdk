@@ -18,6 +18,11 @@ pub(crate) enum ActionsCmd {
             help = "Re-resolve every ref and advance moved ones to their current SHA"
         )]
         relock: bool,
+        #[arg(
+            long,
+            help = "Accept pins whose commit was force-pushed out of the upstream ref (verify upstream first)"
+        )]
+        accept_moved: bool,
     },
 }
 
@@ -30,10 +35,16 @@ pub(crate) fn run_actions(root: &Path, cmd: &ActionsCmd) -> Result<()> {
     }
     match cmd {
         ActionsCmd::Lint => run("gh", ["actions-lock", "--verify", "--no-interactive"], root),
-        ActionsCmd::Lock { relock } => {
+        ActionsCmd::Lock {
+            relock,
+            accept_moved,
+        } => {
             let mut args = vec!["actions-lock", "--no-interactive"];
             if *relock {
                 args.push("--relock");
+            }
+            if *accept_moved {
+                args.push("--accept-moved");
             }
             run("gh", args, root)
         }
