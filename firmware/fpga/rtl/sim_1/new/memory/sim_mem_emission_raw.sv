@@ -43,11 +43,9 @@ module sim_mem_emission_raw ();
   logic [63:0] value;
   logic bank;
 
-  assign emission_bus.emission_port.MODE = params::EMISSION_TYPE_RAW;
+  assign emission_bus.emission_port.ADDR = {idx, addr[7:2]};
   assign emission_bus.emission_port.BANK = bank;
-  assign emission_bus.out_raw_port.RAW_IDX = idx;
-  assign emission_bus.out_raw_port.RAW_ADDR = addr;
-  assign emission_bus.out_raw_port.RAW_RD_EN = 1'b1;
+  assign emission_bus.emission_port.RD_EN = 1'b1;
   assign value = emission_bus.out_raw_port.VALUE;
 
   logic [7:0] phase_buf[params::NumBanks][SIZE][DEPTH];

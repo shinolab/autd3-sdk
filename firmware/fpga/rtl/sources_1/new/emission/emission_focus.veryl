@@ -1,0 +1,333 @@
+module emission_focus #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    START: input logic,
+    IDX: input logic<16>,
+    ATAN_EN: input logic,
+    EMISSION_BUS: modport emission_bus_if::out_focus_port,
+    SOUND_SPEED: input logic<16>,
+    NUM_FOCI: input logic<8>,
+    INTENSITY: output logic<8>,
+    PHASE: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    const AdderLatency: u32 = 3;
+    const BackLatency: u32 = 3;
+
+    enum state_t: logic<4> {
+        IDLE,
+        WAIT_IDX_0,
+        WAIT_IDX_1,
+        WAIT_MEM_LOAD_0,
+        WAIT_MEM_LOAD_1,
+        WAIT_MEM_LOAD_2,
+        INPUT_FOCUS,
+        WAIT_CALC,
+        OUTPUT,
+    }
+
+    var first_din: logic;
+    var focus_dout_valid: logic;
+    var adder_valid: logic;
+    var div_valid: logic;
+    var first_ready: logic;
+
+    var idx_product: logic<24>;
+    var base_idx: logic<16>;
+    var idx: logic<16>;
+
+    var phase_out: logic<8>;
+    var dout_valid: logic;
+
+    #[allow(initial_assign)]
+    var tr_idx: logic<8>;
+    var trans_x: signed logic<16>;
+    var trans_y: signed logic<16>;
+
+    var num_foci: logic<8>;
+    var focus_x: signed logic<18> [params::NumFociMax];
+    var focus_y: signed logic<18> [params::NumFociMax];
+    var focus_z: signed logic<18> [params::NumFociMax];
+    var intensity_or_offset: logic<8> [params::NumFociMax];
+
+    var cnt: logic<8>;
+    var output_cnt: logic<$clog2(DEPTH)>;
+
+    var cos: logic<8> [params::NumFociMax];
+    var sin: logic<8> [params::NumFociMax];
+
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    initial {
+        tr_idx = 0;
+        state = state_t::IDLE;
+    }
+
+    assign INTENSITY = intensity_or_offset[0];
+    assign PHASE = phase_out;
+    assign DOUT_VALID = dout_valid;
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst dist_mem_tr_inst: dist_mem_tr_model (
+        a: tr_idx,
+        spo: {trans_x, trans_y},
+    );
+    #[else]
+    inst dist_mem_tr_inst: $sv::dist_mem_tr (
+        a: tr_idx,
+        spo: {trans_x, trans_y},
+    );
+
+    inst mult_idx: mult #(
+        WIDTH_A: 16,
+        WIDTH_B: 8,
+    ) (
+        CLK,
+        A: IDX,
+        B: NUM_FOCI,
+        P: idx_product,
+    );
+
+    assign base_idx = idx_product[15:0];
+
+    assign EMISSION_BUS.FOCUS_IDX = idx;
+    assign EMISSION_BUS.FOCUS_RD_EN = (state == state_t::WAIT_MEM_LOAD_0) | (state == state_t::WAIT_MEM_LOAD_1)
+        | (state == state_t::WAIT_MEM_LOAD_2) | (state == state_t::INPUT_FOCUS);
+
+    always_ff (CLK) {
+        case state {
+            state_t::IDLE: {
+                dout_valid = 1'b0;
+                if START {
+                    num_foci = NUM_FOCI;
+                    state = state_t::WAIT_IDX_0;
+                }
+            }
+            state_t::WAIT_IDX_0: {
+                state = state_t::WAIT_IDX_1;
+            }
+            state_t::WAIT_IDX_1: {
+                state = state_t::WAIT_MEM_LOAD_0;
+            }
+            state_t::WAIT_MEM_LOAD_0: {
+                idx = base_idx;
+                state = state_t::WAIT_MEM_LOAD_1;
+            }
+            state_t::WAIT_MEM_LOAD_1: {
+                idx = idx + 1;
+                state = state_t::WAIT_MEM_LOAD_2;
+            }
+            state_t::WAIT_MEM_LOAD_2: {
+                idx = idx + 1;
+                cnt = 0;
+                state = state_t::INPUT_FOCUS;
+            }
+            state_t::INPUT_FOCUS: {
+                idx = idx + 1;
+                cnt = cnt + 1;
+
+                focus_x[cnt] = EMISSION_BUS.VALUE[17:0];
+                focus_y[cnt] = EMISSION_BUS.VALUE[35:18];
+                focus_z[cnt] = EMISSION_BUS.VALUE[53:36];
+                intensity_or_offset[cnt] = EMISSION_BUS.VALUE[61:54];
+
+                if cnt == params::NumFociMax - 1 {
+                    tr_idx = 0;
+                    state = state_t::WAIT_CALC;
+                }
+            }
+            state_t::WAIT_CALC: {
+                cnt = cnt + 1;
+                tr_idx = tr_idx + 1;
+                if first_ready {
+                    output_cnt = 0;
+                    state = state_t::OUTPUT;
+                }
+            }
+            state_t::OUTPUT: {
+                cnt = cnt + 1;
+                tr_idx = tr_idx + 1;
+                output_cnt = output_cnt + 1;
+                dout_valid = 1'b1;
+                if output_cnt == DEPTH - 1 {
+                    state = state_t::IDLE;
+                }
+            }
+            default: {
+                state = state_t::IDLE;
+            }
+        }
+    }
+
+    inst focus_calc_0: focus_calc (
+        CLK,
+        DIN_VALID: first_din,
+        FOCUS_X: focus_x[0],
+        FOCUS_Y: focus_y[0],
+        FOCUS_Z: focus_z[0],
+        TRANS_X: trans_x,
+        TRANS_Y: trans_y,
+        SOUND_SPEED,
+        OFFSET: 8'd0,
+        SIN: sin[0],
+        COS: cos[0],
+        DOUT_VALID: focus_dout_valid,
+    );
+
+    for i in 1..params::NumFociMax :gen_focus_calc {
+        var active: logic;
+        var sin_raw: logic<8>;
+        var cos_raw: logic<8>;
+        assign active = num_foci >: i as 8;
+        assign sin[i] = if active ? sin_raw : 8'd0;
+        assign cos[i] = if active ? cos_raw : 8'd0;
+        inst focus_calc_inst: focus_calc (
+            CLK,
+            DIN_VALID: 1'b0,
+            FOCUS_X: focus_x[i],
+            FOCUS_Y: focus_y[i],
+            FOCUS_Z: focus_z[i],
+            TRANS_X: if active ? trans_x : 16'sd0,
+            TRANS_Y: if active ? trans_y : 16'sd0,
+            SOUND_SPEED,
+            OFFSET: intensity_or_offset[i],
+            SIN: sin_raw,
+            COS: cos_raw,
+            DOUT_VALID: _,
+        );
+    }
+
+    var sin_01: logic<9>;
+    var sin_23: logic<9>;
+    var sin_45: logic<9>;
+    var sin_67: logic<9>;
+    var cos_01: logic<9>;
+    var cos_23: logic<9>;
+    var cos_45: logic<9>;
+    var cos_67: logic<9>;
+    var sin_0123: logic<10>;
+    var sin_4567: logic<10>;
+    var cos_0123: logic<10>;
+    var cos_4567: logic<10>;
+    var sin_acc: logic<11>;
+    var cos_acc: logic<11>;
+    var sin_div: logic<24>;
+    var cos_div: logic<24>;
+    var sin_ave: logic<8>;
+    var cos_ave: logic<8>;
+
+    assign sin_ave = sin_div[15:8];
+    assign cos_ave = cos_div[15:8];
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst div_16_8_sin: div_16_8_model (
+        s_axis_dividend_tdata: {5'd0, sin_acc},
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: adder_valid,
+        s_axis_divisor_tdata: num_foci,
+        s_axis_divisor_tvalid: 1'b1,
+        aclk: CLK,
+        m_axis_dout_tdata: sin_div,
+        m_axis_dout_tuser: div_valid,
+        m_axis_dout_tvalid: _,
+    );
+    #[else]
+    inst div_16_8_sin: $sv::div_16_8 (
+        s_axis_dividend_tdata: {5'd0, sin_acc},
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: adder_valid,
+        s_axis_divisor_tdata: num_foci,
+        s_axis_divisor_tvalid: 1'b1,
+        aclk: CLK,
+        m_axis_dout_tdata: sin_div,
+        m_axis_dout_tuser: div_valid,
+        m_axis_dout_tvalid: _,
+    );
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst div_16_8_cos: div_16_8_model (
+        s_axis_dividend_tdata: {5'd0, cos_acc},
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: 1'b0,
+        s_axis_divisor_tdata: num_foci,
+        s_axis_divisor_tvalid: 1'b1,
+        aclk: CLK,
+        m_axis_dout_tdata: cos_div,
+        m_axis_dout_tuser: _,
+        m_axis_dout_tvalid: _,
+    );
+    #[else]
+    inst div_16_8_cos: $sv::div_16_8 (
+        s_axis_dividend_tdata: {5'd0, cos_acc},
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: 1'b0,
+        s_axis_divisor_tdata: num_foci,
+        s_axis_divisor_tvalid: 1'b1,
+        aclk: CLK,
+        m_axis_dout_tdata: cos_div,
+        m_axis_dout_tuser: _,
+        m_axis_dout_tvalid: _,
+    );
+
+    assign first_din = (state == state_t::INPUT_FOCUS) & (cnt == params::NumFociMax - 1);
+
+    inst fifo_adder: delay_fifo #(
+        WIDTH: 1,
+        DEPTH: AdderLatency,
+    ) (
+        CLK,
+        DIN: focus_dout_valid,
+        DOUT: adder_valid,
+    );
+
+    inst fifo_back: delay_fifo #(
+        WIDTH: 1,
+        DEPTH: BackLatency,
+    ) (
+        CLK,
+        DIN: div_valid,
+        DOUT: first_ready,
+    );
+
+    var atan_key: logic<14>;
+    var phase: logic<8>;
+    var atan_ena: logic;
+
+    assign atan_ena = ATAN_EN & (state != state_t::IDLE);
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst bram_atan: BRAM_ATAN_model (
+        clka: CLK,
+        ena: atan_ena,
+        addra: atan_key,
+        douta: phase,
+    );
+    #[else]
+    inst bram_atan: $sv::BRAM_ATAN (
+        clka: CLK,
+        ena: atan_ena,
+        addra: atan_key,
+        douta: phase,
+    );
+
+    always_ff (CLK) {
+        sin_01 = sin[0] + sin[1];
+        sin_23 = sin[2] + sin[3];
+        sin_45 = sin[4] + sin[5];
+        sin_67 = sin[6] + sin[7];
+        cos_01 = cos[0] + cos[1];
+        cos_23 = cos[2] + cos[3];
+        cos_45 = cos[4] + cos[5];
+        cos_67 = cos[6] + cos[7];
+        sin_0123 = sin_01 + sin_23;
+        sin_4567 = sin_45 + sin_67;
+        cos_0123 = cos_01 + cos_23;
+        cos_4567 = cos_45 + cos_67;
+        sin_acc = sin_0123 + sin_4567;
+        cos_acc = cos_0123 + cos_4567;
+        atan_key = {sin_ave[7:1], cos_ave[7:1]};
+        phase_out = phase;
+    }
+}

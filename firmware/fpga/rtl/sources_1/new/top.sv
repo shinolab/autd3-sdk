@@ -87,11 +87,10 @@ module top (
   memory_bus_if memory_bus ();
   assign memory_bus.BUS_CLK = CPU_CKIO;
   assign memory_bus.CS_N = CPU_CS1_N;
-  assign memory_bus.RD_N = CPU_RD_N;
-  assign memory_bus.RDWR = CPU_RDWR;
   assign memory_bus.WE_N = CPU_WE0_N;
   assign memory_bus.BRAM_ADDR = CPU_ADDR[16:1];
-  assign memory_bus.CPU_DATA = CPU_DATA;
+  assign CPU_DATA = (~CPU_CS1_N & ~CPU_RD_N & CPU_RDWR) ? memory_bus.DATA_OUT : 16'bzzzzzzzzzzzzzzzz;
+  assign memory_bus.DATA_IN = CPU_DATA;
 
   main #(
       .DEPTH(params::NumTransducers)

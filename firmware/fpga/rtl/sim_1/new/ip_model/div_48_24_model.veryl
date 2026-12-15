@@ -1,0 +1,52 @@
+module div_48_24_model (
+    s_axis_dividend_tdata: input logic<48>,
+    s_axis_dividend_tvalid: input logic,
+    s_axis_dividend_tuser: input logic,
+    s_axis_dividend_tready: output logic,
+    s_axis_divisor_tdata: input logic<24>,
+    s_axis_divisor_tvalid: input logic,
+    s_axis_divisor_tready: output logic,
+    aclk: input clock,
+    m_axis_dout_tdata: output logic<72>,
+    m_axis_dout_tuser: output logic,
+    m_axis_dout_tvalid: output logic,
+) {
+    #[allow(initial_assign)]
+    var phase: logic<3>;
+    #[allow(initial_assign)]
+    var ready: logic;
+
+    var valid: logic [51];
+    var user: logic [51];
+    var data: logic<72> [51];
+
+    initial {
+        phase = 3'd0;
+        ready = 1'b0;
+    }
+
+    assign s_axis_dividend_tready = ready;
+    assign s_axis_divisor_tready = ready;
+    assign m_axis_dout_tvalid = valid[50];
+    assign m_axis_dout_tuser = user[50];
+    assign m_axis_dout_tdata = data[50];
+
+    always_ff (aclk) {
+        phase = phase + 1;
+        ready = phase == 3'd7;
+        valid[0] = s_axis_dividend_tvalid & s_axis_divisor_tvalid & ready;
+        user[0] = s_axis_dividend_tuser;
+        if s_axis_divisor_tdata == 0 {
+            data[0] = {24'hFFFFFF, ~s_axis_dividend_tdata[47:24], s_axis_dividend_tdata[23:0]};
+        } else {
+            data[0] = {
+                s_axis_dividend_tdata / s_axis_divisor_tdata, (s_axis_dividend_tdata % s_axis_divisor_tdata) as 24
+            };
+        }
+        for i in 1..51 {
+            valid[i] = valid[i - 1];
+            user[i] = user[i - 1];
+            data[i] = data[i - 1];
+        }
+    }
+}

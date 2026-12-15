@@ -178,10 +178,7 @@ pub(crate) fn run_rust(root: &Path, cmd: &RustCmd) -> Result<()> {
                     "thumbv7em-none-eabihf",
                 ],
             )?;
-            cargo_clippy(
-                &root.join("recipes/nucleo-f439zi-embassy"),
-                &["--locked"],
-            )
+            cargo_clippy(&root.join("recipes/nucleo-f439zi-embassy"), &["--locked"])
         }
         RustCmd::Format { fix } => cargo_fmt(root, &["--all"], *fix),
         RustCmd::Bench {

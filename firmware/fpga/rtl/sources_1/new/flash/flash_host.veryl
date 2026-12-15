@@ -1,0 +1,153 @@
+module flash_host (
+    BUS_CLK: input 'bus clock,
+    CLK: input 'sys clock,
+    REG_EN: input 'bus logic,
+    BUF_EN: input 'bus logic,
+    WE: input 'bus logic,
+    ADDR: input 'bus logic<9>,
+    DATA_IN: input 'bus logic<16>,
+    DATA_OUT: output 'bus logic<16>,
+    FLASH_BUS: modport 'sys flash_bus_if::host_port,
+) {
+    const BufWords: u32 = params::FlashBufBytes / 2;
+
+    #[allow(initial_assign)]
+    var op_reg: 'bus logic<8>;
+    #[allow(initial_assign)]
+    var addr_reg: 'bus logic<24>;
+    #[allow(initial_assign)]
+    var len_reg: 'bus logic<24>;
+    #[allow(initial_assign)]
+    var req: 'bus logic;
+    #[allow(initial_assign)]
+    var rdata: 'bus logic<16>;
+
+    #[allow(initial_assign)]
+    var ack: 'sys logic;
+    var ack_sync: 'bus logic;
+    var busy: 'bus logic;
+
+    #[allow(initial_assign)]
+    var buf_word: 'sys logic<16>;
+    #[allow(initial_assign)]
+    var buf_msb: 'sys logic;
+
+    #[allow(initial_assign)]
+    var pending: 'sys logic;
+    #[allow(initial_assign)]
+    var cmd_op: 'sys logic<8>;
+    #[allow(initial_assign)]
+    var cmd_addr: 'sys logic<24>;
+    #[allow(initial_assign)]
+    var cmd_len: 'sys logic<24>;
+
+    initial {
+        op_reg = 8'd0;
+        addr_reg = 24'd0;
+        len_reg = 24'd0;
+        req = 1'b0;
+        rdata = 16'd0;
+        ack = 1'b0;
+        buf_word = 16'd0;
+        buf_msb = 1'b0;
+        pending = 1'b0;
+        cmd_op = 8'd0;
+        cmd_addr = 24'd0;
+        cmd_len = 24'd0;
+    }
+
+    unsafe (cdc) {
+        inst ack_cdc: cdc_sync (
+            CLK: BUS_CLK,
+            D: ack,
+            Q: ack_sync,
+        );
+    }
+
+    assign busy = req != ack_sync;
+    assign DATA_OUT = rdata;
+
+    unsafe (cdc) {
+        always_ff (BUS_CLK) {
+            if WE & REG_EN {
+                case ADDR[7:0] {
+                    params::ADDR_FLASH::CMD: {
+                        if !busy {
+                            op_reg = DATA_IN[7:0];
+                            req = ~req;
+                        }
+                    }
+                    params::ADDR_FLASH::ADDR_0: addr_reg[15:0] = DATA_IN;
+                    params::ADDR_FLASH::ADDR_1: addr_reg[23:16] = DATA_IN[7:0];
+                    params::ADDR_FLASH::LEN_0: len_reg[15:0] = DATA_IN;
+                    params::ADDR_FLASH::LEN_1: len_reg[23:16] = DATA_IN[7:0];
+                    default: {}
+                }
+            }
+            if REG_EN {
+                case ADDR[7:0] {
+                    params::ADDR_FLASH::CMD: rdata = {8'd0, op_reg};
+                    params::ADDR_FLASH::ADDR_0: rdata = addr_reg[15:0];
+                    params::ADDR_FLASH::ADDR_1: rdata = {8'd0, addr_reg[23:16]};
+                    params::ADDR_FLASH::LEN_0: rdata = len_reg[15:0];
+                    params::ADDR_FLASH::LEN_1: rdata = {8'd0, len_reg[23:16]};
+                    params::ADDR_FLASH::STATUS: rdata = {FLASH_BUS.ERR, 7'd0, busy};
+                    params::ADDR_FLASH::RESULT_0: rdata = FLASH_BUS.RESULT[15:0];
+                    params::ADDR_FLASH::RESULT_1: rdata = FLASH_BUS.RESULT[31:16];
+                    params::ADDR_FLASH::USR_ACCESS_0: rdata = FLASH_BUS.USR_ACCESS[15:0];
+                    params::ADDR_FLASH::USR_ACCESS_1: rdata = FLASH_BUS.USR_ACCESS[31:16];
+                    default: rdata = 16'd0;
+                }
+            }
+        }
+    }
+
+    #[sv("ram_style = \"block\"")]
+    var buf_mem: 'bus logic<16> [BufWords];
+
+    always_ff (BUS_CLK) {
+        if BUF_EN & WE {
+            buf_mem[ADDR] = DATA_IN;
+        }
+    }
+
+    unsafe (cdc) {
+        always_ff (CLK) {
+            buf_word = buf_mem[FLASH_BUS.BUF_IDX[9:1]];
+            buf_msb = FLASH_BUS.BUF_IDX[0];
+        }
+    }
+
+    assign FLASH_BUS.BUF_BYTE = if buf_msb ? buf_word[15:8] : buf_word[7:0];
+
+    var requested: 'sys logic;
+
+    assign FLASH_BUS.CMD_VALID = pending;
+    assign FLASH_BUS.CMD_OP = cmd_op;
+    assign FLASH_BUS.CMD_ADDR = cmd_addr;
+    assign FLASH_BUS.CMD_LEN = cmd_len;
+
+    unsafe (cdc) {
+        inst req_cdc: cdc_toggle (
+            CLK,
+            TOGGLE: req,
+            PULSE: requested,
+        );
+    }
+
+    unsafe (cdc) {
+        always_ff (CLK) {
+            if requested {
+                pending = 1'b1;
+                cmd_op = op_reg;
+                cmd_addr = addr_reg;
+                cmd_len = len_reg;
+            } else if FLASH_BUS.CMD_ACCEPT {
+                pending = 1'b0;
+            }
+            if FLASH_BUS.DONE {
+                ack = ~ack;
+            }
+        }
+    }
+}

@@ -93,7 +93,7 @@ enum TopCmd {
         #[command(subcommand)]
         cmd: EmulatorCmd,
     },
-    #[command(about = "The FPGA firmware (`firmware/fpga/`, Vivado required)")]
+    #[command(about = "The FPGA firmware (`firmware/fpga/`; project/build/flash/sim need Vivado)")]
     Fpga {
         #[command(subcommand)]
         cmd: FpgaCmd,

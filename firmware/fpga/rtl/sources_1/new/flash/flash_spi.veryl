@@ -1,0 +1,434 @@
+module flash_spi #(
+    param POLL_INTERVAL: u32 = 20480,
+    param POLL_LIMIT: u32 = 5000,
+) (
+    CLK: input clock,
+    START: input logic,
+    CMD_VALID: input logic,
+    CMD_ACCEPT: output logic,
+    CMD_OP: input logic<8>,
+    CMD_ADDR: input logic<24>,
+    CMD_LEN: input logic<24>,
+    BUF_IDX: output logic<10>,
+    BUF_BYTE: input logic<8>,
+    DONE: output logic,
+    ERR: output logic<8>,
+    RESULT: output logic<32>,
+    REBOOT: output logic,
+    SCK: output logic,
+    CS_N: output logic,
+    MOSI: output logic,
+    MISO: input logic,
+) {
+    const SPI_RDSR: logic<8> = 8'h05;
+    const SPI_READ: logic<8> = 8'h03;
+    const SPI_WREN: logic<8> = 8'h06;
+    const SPI_SE: logic<8> = 8'hD8;
+    const SPI_PP: logic<8> = 8'h02;
+
+    const SectorBytes: logic<25> = 25'h10000;
+    const StartupBits: u32 = 8;
+
+    enum state_t: logic<5> {
+        WAIT_START,
+        STARTUP,
+        IDLE,
+        SELECT,
+        SEND,
+        RECV,
+        WRITE,
+        DESELECT,
+        ERASE_WREN,
+        ERASE_CMD,
+        PROGRAM_WREN,
+        PROGRAM_CMD,
+        POLL,
+        POLL_CHECK,
+        POLL_WAIT,
+        NEXT,
+        FINISH,
+    }
+
+    #[allow(initial_assign)]
+    var state: state_t;
+    #[allow(initial_assign)]
+    var ret: state_t;
+
+    #[allow(initial_assign)]
+    var div: logic<2>;
+    #[allow(initial_assign)]
+    var bit_cnt: logic<6>;
+    #[allow(initial_assign)]
+    var tx_bits: logic<6>;
+    #[allow(initial_assign)]
+    var tx: logic<32>;
+    #[allow(initial_assign)]
+    var rx: logic<8>;
+    #[allow(initial_assign)]
+    var rx_left: logic<24>;
+    #[allow(initial_assign)]
+    var wr_left: logic<9>;
+    #[allow(initial_assign)]
+    var wr_byte: logic<8>;
+    #[allow(initial_assign)]
+    var buf_idx: logic<10>;
+    #[allow(initial_assign)]
+    var addr_cur: logic<24>;
+    #[allow(initial_assign)]
+    var len_left: logic<24>;
+    #[allow(initial_assign)]
+    var sectors_left: logic<9>;
+    #[allow(initial_assign)]
+    var polls: logic<16>;
+    #[allow(initial_assign)]
+    var wait_cnt: logic<16>;
+    #[allow(initial_assign)]
+    var op: logic<8>;
+    #[allow(initial_assign)]
+    var err: logic<8>;
+    #[allow(initial_assign)]
+    var crc: logic<32>;
+    #[allow(initial_assign)]
+    var received: logic<24>;
+    #[allow(initial_assign)]
+    var result: logic<32>;
+    #[allow(initial_assign)]
+    var miso_q: logic;
+    #[allow(initial_assign)]
+    var accept: logic;
+    #[allow(initial_assign)]
+    var done: logic;
+    #[allow(initial_assign)]
+    var reboot: logic;
+    #[allow(initial_assign)]
+    var sck: logic;
+    #[allow(initial_assign)]
+    var cs_n: logic;
+    #[allow(initial_assign)]
+    var mosi: logic;
+
+    initial {
+        state = state_t::WAIT_START;
+        ret = state_t::IDLE;
+        div = 2'd0;
+        bit_cnt = 6'd0;
+        tx_bits = 6'd0;
+        tx = 32'd0;
+        rx = 8'd0;
+        rx_left = 24'd0;
+        wr_left = 9'd0;
+        wr_byte = 8'd0;
+        buf_idx = 10'd0;
+        addr_cur = 24'd0;
+        len_left = 24'd0;
+        sectors_left = 9'd0;
+        polls = 16'd0;
+        wait_cnt = 16'd0;
+        op = 8'd0;
+        err = params::FLASH_ERR::NONE;
+        crc = 32'hFFFFFFFF;
+        received = 24'd0;
+        result = 32'd0;
+        miso_q = 1'b0;
+        accept = 1'b0;
+        done = 1'b0;
+        reboot = 1'b0;
+        sck = 1'b0;
+        cs_n = 1'b1;
+        mosi = 1'b0;
+    }
+
+    var cmd_end: logic<25>;
+    var erase_span: logic<25>;
+    var cmd_in_flash: logic;
+    var cmd_writable: logic;
+    var page_room: logic<9>;
+    var page_bytes: logic<9>;
+    var erase_target_ok: logic;
+    var program_target_ok: logic;
+
+    assign CMD_ACCEPT = accept;
+    assign BUF_IDX = buf_idx;
+    assign DONE = done;
+    assign ERR = err;
+    assign RESULT = result;
+    assign REBOOT = reboot;
+    assign SCK = sck;
+    assign CS_N = cs_n;
+    assign MOSI = mosi;
+
+    function crc32_update (
+        c: input logic<32>,
+        d: input logic<8>,
+    ) -> logic<32> {
+        var x: logic<32>;
+        x = c ^ {24'd0, d};
+        for _i in 0..8 {
+            x = if x[0] ? ({1'b0, x[31:1]} ^ 32'hEDB88320) : {1'b0, x[31:1]};
+        }
+        return x;
+    }
+
+    assign cmd_end = {1'b0, CMD_ADDR} + {1'b0, CMD_LEN};
+    assign erase_span = {9'd0, CMD_ADDR[15:0]} + {1'b0, CMD_LEN} + 25'hFFFF;
+    assign cmd_in_flash = cmd_end <= params::FlashEnd;
+    assign cmd_writable = (CMD_ADDR >= params::FlashWritableBase) && cmd_in_flash;
+    assign page_room = 9'h100 - {1'b0, addr_cur[7:0]};
+    assign page_bytes = if len_left >: {15'd0, page_room} ? page_room : len_left[8:0];
+    assign erase_target_ok = (addr_cur >= params::FlashWritableBase)
+        && (({1'b0, addr_cur} + SectorBytes) <= params::FlashEnd);
+    assign program_target_ok = (addr_cur >= params::FlashWritableBase)
+        && (({1'b0, addr_cur} + {16'd0, page_bytes}) <= params::FlashEnd);
+
+    always_ff (CLK) {
+        miso_q = MISO;
+        accept = 1'b0;
+        done = 1'b0;
+        reboot = 1'b0;
+        case state {
+            state_t::WAIT_START: {
+                if START {
+                    div = 2'd0;
+                    bit_cnt = 6'd0;
+                    state = state_t::STARTUP;
+                }
+            }
+            state_t::STARTUP: {
+                div = div + 2'd1;
+                sck = (div == 2'd1) || (div == 2'd2);
+                if div == 2'd3 {
+                    bit_cnt = bit_cnt + 6'd1;
+                    if bit_cnt == (StartupBits - 1) as 6 {
+                        state = state_t::IDLE;
+                    }
+                }
+            }
+            state_t::IDLE: {
+                sck = 1'b0;
+                div = 2'd0;
+                bit_cnt = 6'd0;
+                if CMD_VALID {
+                    accept = 1'b1;
+                    op = CMD_OP;
+                    crc = 32'hFFFFFFFF;
+                    received = 24'd0;
+                    err = params::FLASH_ERR::NONE;
+                    polls = 16'd0;
+                    rx_left = 24'd0;
+                    wr_left = 9'd0;
+                    buf_idx = 10'd0;
+                    ret = state_t::FINISH;
+                    state = state_t::FINISH;
+                    case CMD_OP {
+                        params::FLASH_OP::CRC32: {
+                            tx = {SPI_READ, CMD_ADDR};
+                            tx_bits = 6'd32;
+                            rx_left = CMD_LEN;
+                            if !cmd_in_flash {
+                                err = params::FLASH_ERR::INVALID;
+                            } else if CMD_LEN != 24'd0 {
+                                state = state_t::SELECT;
+                            }
+                        }
+                        params::FLASH_OP::ERASE: {
+                            addr_cur = {CMD_ADDR[23:16], 16'h0000};
+                            sectors_left = erase_span[24:16];
+                            if !cmd_writable {
+                                err = params::FLASH_ERR::PROTECTED;
+                            } else if CMD_LEN != 24'd0 {
+                                state = state_t::ERASE_WREN;
+                            }
+                        }
+                        params::FLASH_OP::PROGRAM: {
+                            addr_cur = CMD_ADDR;
+                            len_left = CMD_LEN;
+                            if CMD_LEN >: params::FlashBufBytes as 24 {
+                                err = params::FLASH_ERR::INVALID;
+                            } else if !cmd_writable {
+                                err = params::FLASH_ERR::PROTECTED;
+                            } else if CMD_LEN != 24'd0 {
+                                state = state_t::PROGRAM_WREN;
+                            }
+                        }
+                        params::FLASH_OP::REBOOT: {
+                            reboot = 1'b1;
+                        }
+                        default: {
+                            err = params::FLASH_ERR::INVALID;
+                        }
+                    }
+                }
+            }
+            state_t::SELECT: {
+                cs_n = 1'b0;
+                div = div + 2'd1;
+                if div == 2'd3 {
+                    state = state_t::SEND;
+                }
+            }
+            state_t::SEND: {
+                div = div + 2'd1;
+                sck = (div == 2'd1) || (div == 2'd2);
+                if div == 2'd0 {
+                    mosi = tx[31];
+                    tx = {tx[30:0], 1'b0};
+                }
+                if div == 2'd3 {
+                    bit_cnt = bit_cnt + 6'd1;
+                    if bit_cnt == tx_bits - 6'd1 {
+                        bit_cnt = 6'd0;
+                        if rx_left != 24'd0 {
+                            state = state_t::RECV;
+                        } else if wr_left != 9'd0 {
+                            state = state_t::WRITE;
+                        } else {
+                            state = state_t::DESELECT;
+                        }
+                    }
+                }
+            }
+            state_t::RECV: {
+                div = div + 2'd1;
+                sck = (div == 2'd1) || (div == 2'd2);
+                if div == 2'd0 {
+                    mosi = 1'b0;
+                }
+                if div == 2'd2 {
+                    rx = {rx[6:0], miso_q};
+                }
+                if div == 2'd3 {
+                    bit_cnt = bit_cnt + 6'd1;
+                    if bit_cnt == 6'd7 {
+                        bit_cnt = 6'd0;
+                        received = {received[15:0], rx};
+                        crc = crc32_update(crc, rx);
+                        rx_left = rx_left - 24'd1;
+                        if rx_left == 24'd1 {
+                            state = state_t::DESELECT;
+                        }
+                    }
+                }
+            }
+            state_t::WRITE: {
+                div = div + 2'd1;
+                sck = (div == 2'd1) || (div == 2'd2);
+                if div == 2'd0 {
+                    if bit_cnt == 6'd0 {
+                        mosi = BUF_BYTE[7];
+                        wr_byte = {BUF_BYTE[6:0], 1'b0};
+                        buf_idx = buf_idx + 10'd1;
+                    } else {
+                        mosi = wr_byte[7];
+                        wr_byte = {wr_byte[6:0], 1'b0};
+                    }
+                }
+                if div == 2'd3 {
+                    bit_cnt = bit_cnt + 6'd1;
+                    if bit_cnt == 6'd7 {
+                        bit_cnt = 6'd0;
+                        wr_left = wr_left - 9'd1;
+                        if wr_left == 9'd1 {
+                            state = state_t::DESELECT;
+                        }
+                    }
+                }
+            }
+            state_t::DESELECT: {
+                sck = 1'b0;
+                mosi = 1'b0;
+                cs_n = 1'b1;
+                div = div + 2'd1;
+                if div == 2'd3 {
+                    state = ret;
+                }
+            }
+            state_t::ERASE_WREN: {
+                if !erase_target_ok {
+                    err = params::FLASH_ERR::PROTECTED;
+                    state = state_t::FINISH;
+                } else {
+                    tx = {SPI_WREN, 24'd0};
+                    tx_bits = 6'd8;
+                    ret = state_t::ERASE_CMD;
+                    state = state_t::SELECT;
+                }
+            }
+            state_t::ERASE_CMD: {
+                tx = {SPI_SE, addr_cur};
+                tx_bits = 6'd32;
+                addr_cur = addr_cur + 24'h010000;
+                sectors_left = sectors_left - 9'd1;
+                ret = state_t::POLL;
+                state = state_t::SELECT;
+            }
+            state_t::PROGRAM_WREN: {
+                if !program_target_ok {
+                    err = params::FLASH_ERR::PROTECTED;
+                    state = state_t::FINISH;
+                } else {
+                    tx = {SPI_WREN, 24'd0};
+                    tx_bits = 6'd8;
+                    ret = state_t::PROGRAM_CMD;
+                    state = state_t::SELECT;
+                }
+            }
+            state_t::PROGRAM_CMD: {
+                tx = {SPI_PP, addr_cur};
+                tx_bits = 6'd32;
+                wr_left = page_bytes;
+                addr_cur = addr_cur + {15'd0, page_bytes};
+                len_left = len_left - {15'd0, page_bytes};
+                ret = state_t::POLL;
+                state = state_t::SELECT;
+            }
+            state_t::POLL: {
+                polls = polls + 16'd1;
+                tx = {SPI_RDSR, 24'd0};
+                tx_bits = 6'd8;
+                rx_left = 24'd1;
+                ret = state_t::POLL_CHECK;
+                state = state_t::SELECT;
+            }
+            state_t::POLL_CHECK: {
+                wait_cnt = 16'd0;
+                if !received[0] {
+                    state = state_t::NEXT;
+                } else if polls >= POLL_LIMIT as 16 {
+                    err = params::FLASH_ERR::TIMEOUT;
+                    state = state_t::FINISH;
+                } else {
+                    state = state_t::POLL_WAIT;
+                }
+            }
+            state_t::POLL_WAIT: {
+                wait_cnt = wait_cnt + 16'd1;
+                if wait_cnt == (POLL_INTERVAL - 1) as 16 {
+                    state = state_t::POLL;
+                }
+            }
+            state_t::NEXT: {
+                polls = 16'd0;
+                ret = state_t::FINISH;
+                if (op == params::FLASH_OP::ERASE) && (sectors_left != 9'd0) {
+                    state = state_t::ERASE_WREN;
+                } else if (op == params::FLASH_OP::PROGRAM) && (len_left != 24'd0) {
+                    state = state_t::PROGRAM_WREN;
+                } else {
+                    state = state_t::FINISH;
+                }
+            }
+            state_t::FINISH: {
+                if op == params::FLASH_OP::CRC32 {
+                    result = ~crc;
+                } else {
+                    result = 32'd0;
+                }
+                done = 1'b1;
+                state = state_t::IDLE;
+            }
+            default: {
+                state = state_t::IDLE;
+            }
+        }
+    }
+}

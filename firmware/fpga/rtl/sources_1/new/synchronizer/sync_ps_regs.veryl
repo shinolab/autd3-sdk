@@ -1,0 +1,245 @@
+module sync_ps_regs (
+    BUS_CLK: input 'bus clock,
+    CLK: input 'sys clock,
+    EN: input 'bus logic,
+    WE: input 'bus logic,
+    ADDR: input 'bus logic<8>,
+    DATA_IN: input 'bus logic<16>,
+    DATA_OUT: output 'bus logic<16>,
+    SETTINGS: output 'sys settings::sync_ps_settings_t,
+    STATUS: input 'sys settings::sync_ps_status_t,
+    TDC_CLK: input 'tdc clock,
+    TDC_CTL: output 'sys settings::sync_tdc_ctl_t,
+    TDC_STATUS: input 'tdc settings::sync_tdc_status_t,
+) {
+    const KpDefault: logic<16> = 16'd64;
+    const KiDefault: logic<16> = 16'd1024;
+    const KfDefault: logic<16> = 16'd4096;
+
+    #[allow(initial_assign)]
+    var ctl_reg: 'bus logic;
+    #[allow(initial_assign)]
+    var kp_reg: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var ki_reg: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var kf_reg: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var write_count: 'bus logic<4>;
+    #[allow(initial_assign)]
+    var write_count_gray: 'bus logic<4>;
+    #[allow(initial_assign)]
+    var rdata: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var stats_cmd: 'bus logic<4>;
+    #[allow(initial_assign)]
+    var stats_req: 'bus logic;
+    var stats_ack_sync: 'bus logic;
+
+    var write_count_gray_sync: 'sys logic<4>;
+    #[allow(initial_assign)]
+    var write_count_gray_seen: 'sys logic<4>;
+
+    unsafe (cdc) {
+        inst write_count_cdc: cdc_sync #(
+            WIDTH: 4,
+        ) (
+            CLK,
+            D: write_count_gray,
+            Q: write_count_gray_sync,
+        );
+    }
+
+    #[allow(initial_assign)]
+    var update: 'sys logic;
+    #[allow(initial_assign)]
+    var enable: 'sys logic;
+    #[allow(initial_assign)]
+    var kp: 'sys logic<16>;
+    #[allow(initial_assign)]
+    var ki: 'sys logic<16>;
+    #[allow(initial_assign)]
+    var kf: 'sys logic<16>;
+
+    #[allow(initial_assign)]
+    var stats_ack: 'sys logic;
+    #[allow(initial_assign)]
+    var stats_req_pulse_q: 'sys logic;
+    #[allow(initial_assign)]
+    var tdc_sel: 'bus logic;
+
+    initial {
+        ctl_reg = 1'b1;
+        kp_reg = KpDefault;
+        ki_reg = KiDefault;
+        kf_reg = KfDefault;
+        write_count = '0;
+        write_count_gray = '0;
+        rdata = '0;
+        stats_cmd = '0;
+        stats_req = 1'b0;
+        write_count_gray_seen = '0;
+        update = 1'b0;
+        enable = 1'b1;
+        kp = KpDefault;
+        ki = KiDefault;
+        kf = KfDefault;
+        stats_ack = 1'b0;
+        stats_req_pulse_q = 1'b0;
+        tdc_sel = 1'b0;
+    }
+
+    assign SETTINGS.UPDATE = update;
+    assign SETTINGS.ENABLE = enable;
+    assign SETTINGS.KP = kp;
+    assign SETTINGS.KI = ki;
+    assign SETTINGS.KF = kf;
+
+    always_ff (BUS_CLK) {
+        if WE & EN {
+            case ADDR {
+                params::ADDR_SYNC_PS::CTL: {
+                    ctl_reg = DATA_IN[0];
+                }
+                params::ADDR_SYNC_PS::KP: {
+                    kp_reg = DATA_IN;
+                }
+                params::ADDR_SYNC_PS::KI: {
+                    ki_reg = DATA_IN;
+                }
+                params::ADDR_SYNC_PS::KF: {
+                    kf_reg = DATA_IN;
+                }
+                params::ADDR_SYNC_PS::STATS_CTL: {
+                    if stats_req == stats_ack_sync {
+                        stats_cmd = DATA_IN[3:0];
+                        stats_req = ~stats_req;
+                    }
+                }
+                default: {}
+            }
+            if ADDR <= params::ADDR_SYNC_PS::KF {
+                write_count = write_count + 4'd1;
+            }
+        }
+        write_count_gray = write_count ^ {1'b0, write_count[3:1]};
+    }
+
+    unsafe (cdc) {
+        always_ff (CLK) {
+            update = 1'b0;
+            write_count_gray_seen = write_count_gray_sync;
+            if write_count_gray_sync != write_count_gray_seen {
+                enable = ctl_reg;
+                kp = kp_reg;
+                ki = ki_reg;
+                kf = kf_reg;
+                update = 1'b1;
+            }
+        }
+    }
+
+    var stats_req_pulse: 'sys logic;
+    var diff_min: 'sys signed logic<16>;
+    var diff_max: 'sys signed logic<16>;
+    var diff_outliers: 'sys logic<16>;
+    var rate_min: 'sys signed logic<16>;
+    var rate_max: 'sys signed logic<16>;
+    var fine_exits: 'sys logic<16>;
+
+    unsafe (cdc) {
+        inst stats_req_cdc: cdc_toggle (
+            CLK,
+            TOGGLE: stats_req,
+            PULSE: stats_req_pulse,
+        );
+    }
+
+    always_ff (CLK) {
+        stats_req_pulse_q = stats_req_pulse;
+        if stats_req_pulse_q {
+            stats_ack = ~stats_ack;
+        }
+    }
+
+    unsafe (cdc) {
+        inst stats_ack_cdc: cdc_sync (
+            CLK: BUS_CLK,
+            D: stats_ack,
+            Q: stats_ack_sync,
+        );
+    }
+
+    unsafe (cdc) {
+        inst sync_ps_stats_0: sync_ps_stats (
+            CLK,
+            STATUS,
+            SNAPSHOT: stats_req_pulse & stats_cmd[0],
+            CLEAR: stats_req_pulse & stats_cmd[1],
+            DIFF_MIN: diff_min,
+            DIFF_MAX: diff_max,
+            DIFF_OUTLIERS: diff_outliers,
+            RATE_MIN: rate_min,
+            RATE_MAX: rate_max,
+            FINE_EXITS: fine_exits,
+        );
+    }
+
+    unsafe (cdc) {
+        assign TDC_CTL.START = stats_req_pulse & stats_cmd[2];
+        assign TDC_CTL.SOURCE = stats_cmd[3];
+    }
+
+    var tdc_flags_sync: 'bus logic<2>;
+    unsafe (cdc) {
+        inst tdc_flags_cdc: cdc_sync #(
+            WIDTH: 2,
+        ) (
+            CLK: BUS_CLK,
+            D: {TDC_STATUS.LOCKED, TDC_STATUS.CAPTURING},
+            Q: tdc_flags_sync,
+        );
+    }
+
+    #[sv("ram_style = \"block\"")]
+    var tdc_buf: 'tdc logic<16> [128];
+    var tdc_rdata: 'bus logic<16>;
+
+    always_ff (TDC_CLK) {
+        if TDC_STATUS.WE {
+            tdc_buf[TDC_STATUS.ADDR] = TDC_STATUS.DATA;
+        }
+    }
+
+    unsafe (cdc) {
+        always_ff (BUS_CLK) {
+            if EN {
+                tdc_rdata = tdc_buf[ADDR[6:0]];
+                tdc_sel = ADDR[7];
+            }
+        }
+    }
+
+    assign DATA_OUT = if tdc_sel ? tdc_rdata : rdata;
+
+    unsafe (cdc) {
+        always_ff (BUS_CLK) {
+            if EN {
+                case ADDR {
+                    params::ADDR_SYNC_PS::CTL: rdata = {15'd0, ctl_reg};
+                    params::ADDR_SYNC_PS::KP: rdata = kp_reg;
+                    params::ADDR_SYNC_PS::KI: rdata = ki_reg;
+                    params::ADDR_SYNC_PS::KF: rdata = kf_reg;
+                    params::ADDR_SYNC_PS::STATS_CTL: rdata = {13'd0, tdc_flags_sync, stats_req ^ stats_ack_sync};
+                    params::ADDR_SYNC_PS::DIFF_MIN: rdata = diff_min;
+                    params::ADDR_SYNC_PS::DIFF_MAX: rdata = diff_max;
+                    params::ADDR_SYNC_PS::DIFF_OUTLIERS: rdata = diff_outliers;
+                    params::ADDR_SYNC_PS::RATE_MIN: rdata = rate_min;
+                    params::ADDR_SYNC_PS::RATE_MAX: rdata = rate_max;
+                    params::ADDR_SYNC_PS::FINE_EXITS: rdata = fine_exits;
+                    default: rdata = 16'd0;
+                }
+            }
+        }
+    }
+}

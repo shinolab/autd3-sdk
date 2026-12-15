@@ -1,0 +1,98 @@
+module time_cnt_generator (
+    CLK: input clock,
+    SYS_TIME: input logic<57>,
+    SKIP_ONE_ASSERT: input logic,
+    TIME_CNT: output logic<9>,
+    UPDATE: output logic,
+) {
+    #[allow(initial_assign)]
+    var t_prev: logic<9>;
+
+    initial {
+        t_prev = '0;
+    }
+
+    let cross0: logic = (SYS_TIME[8:0] == 9'd0) & (t_prev != 9'd0);
+    let cross0_with_skip: logic = (SYS_TIME[8:0] == 9'd1) & SKIP_ONE_ASSERT;
+
+    always_ff (CLK) {
+        t_prev = SYS_TIME[8:0];
+        TIME_CNT = t_prev;
+        UPDATE = cross0 | cross0_with_skip;
+    }
+}
+
+#[test(test_time_cnt_generator)]
+module test_time_cnt_generator {
+    const T: u32 = 512;
+
+    inst clk: $tb::clock_gen;
+
+    var sys_time: logic<57>;
+    var skip_one_assert: logic;
+    var time_cnt: logic<9>;
+    var update: logic;
+
+    var inject_at: logic<57> [7];
+    var inject_n: logic<57> [7];
+    var num_injections: u32;
+    var next_injection: u32;
+    var trailing: u32;
+    var cycle_limit: u32;
+    var n: logic<57>;
+    var update_prev: logic;
+    var update_cnt: logic<48>;
+
+    inst dut: time_cnt_generator (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        SKIP_ONE_ASSERT: skip_one_assert,
+        TIME_CNT: time_cnt,
+        UPDATE: update,
+    );
+
+    initial {
+        inject_at = '{4 * T, 6 * T - 1, 8 * T + 1, 10 * T - 1, 12 * T - 2, 14 * T, 16 * T + 4};
+        inject_n = '{0, 0, 0, 2, 2, 2, 1};
+
+        num_injections = 7;
+        next_injection = 0;
+        trailing = 0;
+        cycle_limit = 20000;
+        sys_time = 0;
+        skip_one_assert = 0;
+        update_prev = 0;
+        update_cnt = 0;
+
+        for _c in 0..cycle_limit {
+            if next_injection <: num_injections {
+                if sys_time >= inject_at[next_injection] {
+                    n = inject_n[next_injection];
+                    next_injection = next_injection + 1;
+                } else {
+                    n = 1;
+                }
+            } else {
+                n = 0;
+                trailing = trailing + 1;
+            }
+            sys_time = sys_time + n;
+            skip_one_assert = n == 2;
+            clk.next(1);
+            if update_prev {
+                $assert(time_cnt == 9'd0 || time_cnt == 9'd1);
+            }
+            if update {
+                update_cnt = update_cnt + 1;
+            }
+            update_prev = update;
+            if trailing == 4 {
+                break;
+            }
+        }
+
+        $assert(trailing == 4);
+        $assert(sys_time[56:9] == update_cnt);
+        $finish();
+    }
+}

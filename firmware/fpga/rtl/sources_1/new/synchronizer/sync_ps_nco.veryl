@@ -1,0 +1,86 @@
+module sync_ps_nco (
+    PSCLK: input clock,
+    RATE: input signed logic<16>,
+    RATE_TOGGLE: input logic,
+    PSDONE: input logic,
+    PSEN: output logic,
+    PSINCDEC: output logic,
+) {
+    const AccWidth: i32 = 18;
+    const BusyTimeout: logic<6> = 6'd63;
+
+    var rate_updated: logic;
+
+    inst rate_cdc: cdc_toggle (
+        CLK: PSCLK,
+        TOGGLE: RATE_TOGGLE,
+        PULSE: rate_updated,
+    );
+
+    #[allow(initial_assign)]
+    var rate: signed logic<16>;
+    #[allow(initial_assign)]
+    var mag: logic<16>;
+    #[allow(initial_assign)]
+    var acc: logic<AccWidth>;
+    #[allow(initial_assign)]
+    var carry: logic;
+    #[allow(initial_assign)]
+    var pending: logic<3>;
+    #[allow(initial_assign)]
+    var busy: logic;
+    #[allow(initial_assign)]
+    var busy_cnt: logic<6>;
+    #[allow(initial_assign)]
+    var psen: logic;
+    #[allow(initial_assign)]
+    var psincdec: logic;
+
+    initial {
+        rate = '0;
+        mag = '0;
+        acc = '0;
+        carry = 1'b0;
+        pending = '0;
+        busy = 1'b0;
+        busy_cnt = '0;
+        psen = 1'b0;
+        psincdec = 1'b0;
+    }
+
+    assign PSEN = psen;
+    assign PSINCDEC = psincdec;
+
+    var acc_sum: logic<AccWidth + 1>;
+    var issue: logic;
+    assign acc_sum = {1'b0, acc} + mag;
+    assign issue = ~busy & ~psen & (pending != 3'd0);
+
+    always_ff (PSCLK) {
+        psen = 1'b0;
+
+        if rate_updated {
+            rate = RATE;
+        }
+        mag = if rate[15] ? -rate as 16 : rate as 16;
+        acc = acc_sum[AccWidth - 1:0];
+        carry = acc_sum[AccWidth];
+
+        if rate_updated & (RATE[15] != rate[15]) {
+            pending = '0;
+        } else {
+            pending = pending + (if carry & (pending != 3'd7) ? 3'd1 : 3'd0) - (if issue ? 3'd1 : 3'd0);
+        }
+
+        if issue {
+            psen = 1'b1;
+            psincdec = rate[15];
+            busy = 1'b1;
+            busy_cnt = '0;
+        } else if PSDONE | (busy_cnt == BusyTimeout) {
+            busy = 1'b0;
+        } else if busy {
+            busy_cnt = busy_cnt + 1'b1;
+        }
+    }
+}

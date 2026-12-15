@@ -397,7 +397,14 @@ impl Scan {
                         }
                         parts.extend(types);
                     }
-                    _ => parts.push(descriptor.name.clone()),
+                    Suffix::UnspecifiedSuffix
+                    | Suffix::Package
+                    | Suffix::Type
+                    | Suffix::Term
+                    | Suffix::Method
+                    | Suffix::TypeParameter
+                    | Suffix::Local
+                    | Suffix::Macro => parts.push(descriptor.name.clone()),
                 }
             }
             let package = parsed.package.as_ref().map_or("", |package| &package.name);
@@ -461,9 +468,7 @@ impl Scan {
         {
             return;
         }
-        let source_lines: Vec<&str> = source
-            .map(|source| source.lines().collect())
-            .unwrap_or_default();
+        let source_lines: Vec<&str> = source.map_or_default(|source| source.lines().collect());
         for info in &document.symbols {
             let Some(&line) = lines.get(info.symbol.as_str()) else {
                 continue;

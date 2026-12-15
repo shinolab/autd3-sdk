@@ -1,0 +1,26 @@
+module mult #(
+    param WIDTH_A: u32 = 16,
+    param WIDTH_B: u32 = 16,
+) (
+    CLK: input clock,
+    A: input signed logic<WIDTH_A>,
+    B: input signed logic<WIDTH_B>,
+    P: output signed logic<WIDTH_A + WIDTH_B>,
+) {
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst MULT_MACRO_inst: MULT_MACRO_model #( WIDTH_A: WIDTH_A, WIDTH_B: WIDTH_B ) ( CLK, A, B, P );
+    #[else]
+    inst MULT_MACRO_inst: $sv::MULT_MACRO #(
+        DEVICE: "7SERIES",
+        LATENCY: 3,
+        WIDTH_A: WIDTH_A,
+        WIDTH_B: WIDTH_B,
+    ) (
+        P,
+        A,
+        B,
+        CE: 1'b1,
+        CLK,
+        RST: 1'b0,
+    );
+}

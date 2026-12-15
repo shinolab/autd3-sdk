@@ -1,0 +1,71 @@
+package settings {
+    struct mod_settings_t {
+        UPDATE: logic,
+        REQ_RD_BANK: logic,
+        TRANSITION_MODE: logic<8>,
+        TRANSITION_VALUE: logic<64>,
+        CYCLE: logic<2, 16>,
+        FREQ_DIV: logic<2, 16>,
+        REP: logic<2, 16>,
+    }
+
+    struct pattern_settings_t {
+        UPDATE: logic,
+        REQ_RD_BANK: logic,
+        TRANSITION_MODE: logic<8>,
+        TRANSITION_VALUE: logic<64>,
+        MODE: logic<2>,
+        CYCLE: logic<2, 16>,
+        FREQ_DIV: logic<2, 16>,
+        REP: logic<2, 16>,
+        SOUND_SPEED: logic<2, 16>,
+        NUM_FOCI: logic<2, 8>,
+    }
+
+    struct silencer_settings_t {
+        UPDATE: logic,
+        FLAG: logic<8>,
+        UPDATE_RATE_INTENSITY: logic<16>,
+        UPDATE_RATE_PHASE: logic<16>,
+        COMPLETION_STEPS_INTENSITY: logic<16>,
+        COMPLETION_STEPS_PHASE: logic<16>,
+    }
+
+    struct sync_settings_t {
+        UPDATE: logic,
+        SYNC_TIME: logic<64>,
+    }
+
+    struct debug_settings_t {
+        UPDATE: logic,
+        VALUE: logic<4, 64>,
+    }
+
+    struct sync_ps_settings_t {
+        UPDATE: logic,
+        ENABLE: logic,
+        KP: logic<16>,
+        KI: logic<16>,
+        KF: logic<16>,
+    }
+
+    struct sync_ps_status_t {
+        EDGE: logic,
+        FINE: logic,
+        EDGE_DIFF: signed logic<14>,
+        RATE: signed logic<16>,
+    }
+
+    struct sync_tdc_ctl_t {
+        START: logic,
+        SOURCE: logic,
+    }
+
+    struct sync_tdc_status_t {
+        CAPTURING: logic,
+        LOCKED: logic,
+        WE: logic,
+        ADDR: logic<7>,
+        DATA: logic<16>,
+    }
+}

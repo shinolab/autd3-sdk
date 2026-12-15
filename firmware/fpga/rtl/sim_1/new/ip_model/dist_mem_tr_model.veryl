@@ -1,0 +1,15 @@
+module dist_mem_tr_model #(
+    param MEM_FILE: string = "rtl/sim_1/new/ip_model/tr.mem",
+) (
+    a: input logic<8>,
+    spo: output logic<32>,
+) {
+    #[allow(initial_assign)]
+    var mem: logic<32> [256];
+
+    initial {
+        $readmemh(MEM_FILE, mem);
+    }
+
+    assign spo = mem[a];
+}

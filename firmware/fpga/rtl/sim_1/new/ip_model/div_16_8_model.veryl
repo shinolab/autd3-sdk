@@ -1,0 +1,46 @@
+module div_16_8_model (
+    s_axis_dividend_tdata: input logic<16>,
+    s_axis_dividend_tvalid: input logic,
+    s_axis_dividend_tuser: input logic,
+    s_axis_divisor_tdata: input logic<8>,
+    s_axis_divisor_tvalid: input logic,
+    aclk: input clock,
+    m_axis_dout_tdata: output logic<24>,
+    m_axis_dout_tuser: output logic,
+    m_axis_dout_tvalid: output logic,
+) {
+    var divisor: logic<4>;
+    var quo: logic<16>;
+    var rem: logic<4>;
+
+    var valid: logic [8];
+    var user: logic [8];
+    var data: logic<24> [8];
+
+    assign m_axis_dout_tvalid = valid[7];
+    assign m_axis_dout_tuser = user[7];
+    assign m_axis_dout_tdata = data[7];
+
+    assign divisor = s_axis_divisor_tdata[3:0];
+
+    always_comb {
+        if divisor == 0 {
+            quo = 16'd0;
+            rem = s_axis_dividend_tdata[3:0];
+        } else {
+            quo = s_axis_dividend_tdata / divisor;
+            rem = (s_axis_dividend_tdata % divisor) as 4;
+        }
+    }
+
+    always_ff (aclk) {
+        valid[0] = s_axis_dividend_tvalid & s_axis_divisor_tvalid;
+        user[0] = s_axis_dividend_tuser;
+        data[0] = {quo, {rem[3] repeat 4}, rem};
+        for i in 1..8 {
+            valid[i] = valid[i - 1];
+            user[i] = user[i - 1];
+            data[i] = data[i - 1];
+        }
+    }
+}

@@ -1,0 +1,177 @@
+module focus_calc (
+    CLK: input clock,
+    DIN_VALID: input logic,
+    FOCUS_X: input signed logic<18>,
+    FOCUS_Y: input signed logic<18>,
+    FOCUS_Z: input signed logic<18>,
+    TRANS_X: input signed logic<16>,
+    TRANS_Y: input signed logic<16>,
+    SOUND_SPEED: input logic<16>,
+    OFFSET: input logic<8>,
+    SIN: output logic<8>,
+    COS: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    const FrontLatency: u32 = 2 + 3 + 2 + 2;
+
+    var dx: signed logic<18>;
+    var dy: signed logic<18>;
+    var dx2: logic<36>;
+    var dy2: logic<36>;
+    var dz2: logic<36>;
+    var dxy2: logic<36>;
+    var d2: logic<36>;
+    var sqrt_dout: logic<24>;
+    var div_dout: logic<48>;
+    var front_valid: logic;
+    var sqrt_valid: logic;
+    var dout_valid: logic;
+    var phase: logic<8>;
+
+    inst fifo_front: delay_fifo #(
+        WIDTH: 1,
+        DEPTH: FrontLatency,
+    ) (
+        CLK,
+        DIN: DIN_VALID,
+        DOUT: front_valid,
+    );
+
+    assign DOUT_VALID = dout_valid;
+
+    inst addsub_x: addsub #(
+        WIDTH: 18,
+    ) (
+        CLK,
+        A: FOCUS_X,
+        B: {2'b00, TRANS_X},
+        ADD: 1'b0,
+        S: dx,
+    );
+
+    inst addsub_y: addsub #(
+        WIDTH: 18,
+    ) (
+        CLK,
+        A: FOCUS_Y,
+        B: {2'b00, TRANS_Y},
+        ADD: 1'b0,
+        S: dy,
+    );
+
+    inst mult_x: mult #(
+        WIDTH_A: 18,
+        WIDTH_B: 18,
+    ) (
+        CLK,
+        A: dx,
+        B: dx,
+        P: dx2,
+    );
+
+    inst mult_y: mult #(
+        WIDTH_A: 18,
+        WIDTH_B: 18,
+    ) (
+        CLK,
+        A: dy,
+        B: dy,
+        P: dy2,
+    );
+
+    inst mult_z: mult #(
+        WIDTH_A: 18,
+        WIDTH_B: 18,
+    ) (
+        CLK,
+        A: FOCUS_Z,
+        B: FOCUS_Z,
+        P: dz2,
+    );
+
+    inst addsub_xy2: addsub #(
+        WIDTH: 36,
+    ) (
+        CLK,
+        A: dx2,
+        B: dy2,
+        ADD: 1'b1,
+        S: dxy2,
+    );
+
+    inst addsub_xyz2: addsub #(
+        WIDTH: 36,
+    ) (
+        CLK,
+        A: dxy2,
+        B: dz2,
+        ADD: 1'b1,
+        S: d2,
+    );
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst sqrt_36_inst: sqrt_36_model (
+        aclk: CLK,
+        s_axis_cartesian_tvalid: 1'b1,
+        s_axis_cartesian_tuser: front_valid,
+        s_axis_cartesian_tdata: {4'd0, d2},
+        m_axis_dout_tvalid: _,
+        m_axis_dout_tuser: sqrt_valid,
+        m_axis_dout_tdata: sqrt_dout,
+    );
+    #[else]
+    inst sqrt_36_inst: $sv::sqrt_36 (
+        aclk: CLK,
+        s_axis_cartesian_tvalid: 1'b1,
+        s_axis_cartesian_tuser: front_valid,
+        s_axis_cartesian_tdata: {4'd0, d2},
+        m_axis_dout_tvalid: _,
+        m_axis_dout_tuser: sqrt_valid,
+        m_axis_dout_tdata: sqrt_dout,
+    );
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst div_32_16_quo: div_32_16_model (
+        s_axis_dividend_tdata: {sqrt_dout[17:0], 14'd0},
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: sqrt_valid,
+        s_axis_divisor_tdata: SOUND_SPEED,
+        s_axis_divisor_tvalid: 1'b1,
+        aclk: CLK,
+        m_axis_dout_tdata: div_dout,
+        m_axis_dout_tuser: dout_valid,
+        m_axis_dout_tvalid: _,
+    );
+    #[else]
+    inst div_32_16_quo: $sv::div_32_16 (
+        s_axis_dividend_tdata: {sqrt_dout[17:0], 14'd0},
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: sqrt_valid,
+        s_axis_divisor_tdata: SOUND_SPEED,
+        s_axis_divisor_tvalid: 1'b1,
+        aclk: CLK,
+        m_axis_dout_tdata: div_dout,
+        m_axis_dout_tuser: dout_valid,
+        m_axis_dout_tvalid: _,
+    );
+
+    assign phase = div_dout[23:16] + OFFSET;
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst sin_table_inst: sin_table_model (
+        a: phase,
+        dpra: phase + 8'd64,
+        spo: SIN,
+        dpo: COS,
+    );
+    #[else]
+    inst sin_table_inst: $sv::sin_table (
+        a: phase,
+        d: 8'd0,
+        dpra: phase + 8'd64,
+        clk: CLK,
+        we: 1'b0,
+        spo: SIN,
+        dpo: COS,
+    );
+}

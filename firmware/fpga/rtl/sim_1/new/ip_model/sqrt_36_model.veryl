@@ -1,0 +1,46 @@
+module sqrt_36_model (
+    aclk: input clock,
+    s_axis_cartesian_tvalid: input logic,
+    s_axis_cartesian_tuser: input logic,
+    s_axis_cartesian_tdata: input logic<40>,
+    m_axis_dout_tvalid: output logic,
+    m_axis_dout_tuser: output logic,
+    m_axis_dout_tdata: output logic<24>,
+) {
+    var valid: logic [10];
+    var user: logic [10];
+    var data: logic<24> [10];
+
+    assign m_axis_dout_tvalid = valid[9];
+    assign m_axis_dout_tuser = user[9];
+    assign m_axis_dout_tdata = data[9];
+
+    always_ff (aclk) {
+        valid[0] = s_axis_cartesian_tvalid;
+        user[0] = s_axis_cartesian_tuser;
+        data[0] = {5'd0, isqrt(s_axis_cartesian_tdata[35:0])};
+        for i in 1..10 {
+            valid[i] = valid[i - 1];
+            user[i] = user[i - 1];
+            data[i] = data[i - 1];
+        }
+    }
+
+    function isqrt (
+        x: input logic<36>,
+    ) -> logic<19> {
+        var r: logic<19>;
+        var t: logic<19>;
+        var sq: logic<38>;
+        r = 19'd0;
+        for i in rev 0..18 {
+            t = r;
+            t[i] = 1'b1;
+            sq = t * t;
+            if sq <= {2'd0, x} {
+                r = t;
+            }
+        }
+        return r;
+    }
+}

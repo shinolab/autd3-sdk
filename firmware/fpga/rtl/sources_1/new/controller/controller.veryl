@@ -1,0 +1,2487 @@
+module controller (
+    CLK: input clock,
+    ENABLE: input logic,
+    THERMO: input logic,
+    PATTERN_BANK: input logic,
+    MOD_BANK: input logic,
+    PATTERN_EXT_ACTIVE: input logic,
+    MOD_EXT_ACTIVE: input logic,
+    PATTERN_CYCLE: input logic<16>,
+    PATTERN_STOPPED: input logic,
+    MOD_STOPPED: input logic,
+    PATTERN_TRANSITION_PENDING: input logic,
+    MOD_TRANSITION_PENDING: input logic,
+    SYNC_RESYNC_COUNT: input logic<8>,
+    cnt_bus: modport cnt_bus_if::out_port,
+    #[allow(initial_assign)]
+    MOD_SETTINGS: output settings::mod_settings_t,
+    #[allow(initial_assign)]
+    PATTERN_SETTINGS: output settings::pattern_settings_t,
+    #[allow(initial_assign)]
+    SILENCER_SETTINGS: output settings::silencer_settings_t,
+    #[allow(initial_assign)]
+    SYNC_SETTINGS: output settings::sync_settings_t,
+    #[allow(initial_assign)]
+    DEBUG_SETTINGS: output settings::debug_settings_t,
+    FORCE_FAN: output logic,
+    FAILSAFE: output logic,
+    GPIO_IN: output logic [4],
+) {
+    var function_bits: logic<8>;
+    always_comb {
+        function_bits = 8'd0;
+        function_bits[params::FuncDynamicFreqBit] = 1'b0;
+        function_bits[params::FuncFlashOtaBit] = 1'b1;
+        function_bits[params::FuncStrictSilencerGuardBit] = 1'b1;
+        function_bits[params::FuncCpuWatchdogBit] = 1'b1;
+        function_bits[params::FuncSyncPhaseLockBit] = 1'b1;
+        function_bits[params::FuncEmulatorBit] = 1'b0;
+    }
+
+    #[allow(initial_assign)]
+    var ctl_flags: logic<16>;
+    #[allow(initial_assign)]
+    var ctl_flags_cand: logic<16>;
+    #[allow(initial_assign)]
+    var set_result: logic<16>;
+
+    #[allow(initial_assign)]
+    var we: logic;
+    var addr: logic<8>;
+    var din: logic<16>;
+    var dout: logic<16>;
+
+    #[allow(initial_assign)]
+    var fpga_state_prev: logic<16>;
+
+    assign cnt_bus.WE = we;
+    assign cnt_bus.ADDR = addr;
+    assign cnt_bus.DIN = din;
+    assign dout = cnt_bus.DOUT;
+
+    assign FORCE_FAN = ctl_flags[params::CTL_FLAG_BIT::FORCE_FAN];
+    assign FAILSAFE = ctl_flags[params::CTL_FLAG_BIT::FAILSAFE];
+    assign GPIO_IN[0] = ctl_flags[params::CTL_FLAG_BIT::GPIO_IN_0];
+    assign GPIO_IN[1] = ctl_flags[params::CTL_FLAG_BIT::GPIO_IN_1];
+    assign GPIO_IN[2] = ctl_flags[params::CTL_FLAG_BIT::GPIO_IN_2];
+    assign GPIO_IN[3] = ctl_flags[params::CTL_FLAG_BIT::GPIO_IN_3];
+
+    var fpga_state_din: logic<16>;
+    always_comb {
+        fpga_state_din = 16'd0;
+        fpga_state_din[params::FPGA_STATE_BIT::THERMAL_ASSERT] = THERMO;
+        fpga_state_din[params::FPGA_STATE_BIT::MOD_BANK] = MOD_BANK;
+        fpga_state_din[params::FPGA_STATE_BIT::PATTERN_BANK] = PATTERN_BANK;
+        fpga_state_din[params::FPGA_STATE_BIT::PATTERN_MODE] = PATTERN_CYCLE == 16'd0;
+        fpga_state_din[params::FPGA_STATE_BIT::PATTERN_STOPPED] = PATTERN_STOPPED;
+        fpga_state_din[params::FPGA_STATE_BIT::MOD_STOPPED] = MOD_STOPPED;
+        fpga_state_din[params::FPGA_STATE_BIT::PATTERN_TRANSITION_PENDING] = PATTERN_TRANSITION_PENDING;
+        fpga_state_din[params::FPGA_STATE_BIT::MOD_TRANSITION_PENDING] = MOD_TRANSITION_PENDING;
+        fpga_state_din[15:8] = SYNC_RESYNC_COUNT;
+    }
+
+    var mod_stage: settings::mod_settings_t;
+    var pattern_stage: settings::pattern_settings_t;
+    var silencer_stage: settings::silencer_settings_t;
+
+    function is_strict (
+        flag: input logic<8>,
+    ) -> logic {
+        return flag[params::SILENCER_FLAG_BIT::STRICT_MODE] & ~flag[params::SILENCER_FLAG_BIT::FIXED_UPDATE_RATE_MODE];
+    }
+
+    var mod_stage_finite: logic;
+    var mod_now_finite: logic;
+    var mod_stage_all: logic;
+    var mod_now_all: logic;
+    var mod_stage_ng: logic<params::NumBanks>;
+    var mod_now_ng: logic<params::NumBanks>;
+    var mod_transition_invalid: logic;
+    var mod_reject: logic;
+    assign mod_stage_finite = mod_stage.REP[mod_stage.REQ_RD_BANK] != params::RepInfinite;
+    assign mod_now_finite = MOD_SETTINGS.REP[MOD_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
+    assign mod_now_all = if mod_now_finite ?
+        MOD_EXT_ACTIVE
+    :
+        (MOD_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
+    ;
+    assign mod_stage_all = if mod_stage_finite ?
+        mod_now_all
+    :
+        (mod_stage.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
+    ;
+    for b in 0..params::NumBanks :gen_mod_strict_guard {
+        var stage_used: logic;
+        var now_used: logic;
+        assign stage_used = mod_stage_all | (mod_stage.REQ_RD_BANK == b as 1)
+            | (mod_stage_finite & (MOD_BANK == b as 1));
+        assign now_used = mod_now_all | (MOD_SETTINGS.REQ_RD_BANK == b as 1) | (mod_now_finite & (MOD_BANK == b as 1));
+        assign mod_stage_ng[b] = stage_used & (mod_stage.FREQ_DIV[b] <: SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY);
+        assign mod_now_ng[b] = now_used & (MOD_SETTINGS.FREQ_DIV[b] <: silencer_stage.COMPLETION_STEPS_INTENSITY);
+    }
+    assign mod_transition_invalid = if mod_stage_finite ?
+        !(inside mod_stage.TRANSITION_MODE {
+            params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
+        })
+    :
+        !(inside mod_stage.TRANSITION_MODE {params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT})
+    ;
+    assign mod_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|mod_stage_ng)) | mod_transition_invalid;
+
+    var pattern_stage_finite: logic;
+    var pattern_now_finite: logic;
+    var pattern_stage_all: logic;
+    var pattern_now_all: logic;
+    var pattern_stage_ng: logic<params::NumBanks>;
+    var pattern_now_ng: logic<params::NumBanks>;
+    var pattern_transition_invalid: logic;
+    var pattern_reject: logic;
+    assign pattern_stage_finite = pattern_stage.REP[pattern_stage.REQ_RD_BANK] != params::RepInfinite;
+    assign pattern_now_finite = PATTERN_SETTINGS.REP[PATTERN_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
+    assign pattern_now_all = if pattern_now_finite ?
+        PATTERN_EXT_ACTIVE
+    :
+        (PATTERN_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
+    ;
+    assign pattern_stage_all = if pattern_stage_finite ?
+        pattern_now_all
+    :
+        (pattern_stage.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
+    ;
+    for b in 0..params::NumBanks :gen_pattern_strict_guard {
+        var stage_used: logic;
+        var now_used: logic;
+        assign stage_used = pattern_stage_all | (pattern_stage.REQ_RD_BANK == b as 1)
+            | (pattern_stage_finite & (PATTERN_BANK == b as 1));
+        assign now_used = pattern_now_all | (PATTERN_SETTINGS.REQ_RD_BANK == b as 1)
+            | (pattern_now_finite & (PATTERN_BANK == b as 1));
+        assign pattern_stage_ng[b] = stage_used
+            & ((pattern_stage.FREQ_DIV[b] <: SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY)
+                | (pattern_stage.FREQ_DIV[b] <: SILENCER_SETTINGS.COMPLETION_STEPS_PHASE));
+        assign pattern_now_ng[b] = now_used
+            & ((PATTERN_SETTINGS.FREQ_DIV[b] <: silencer_stage.COMPLETION_STEPS_INTENSITY)
+                | (PATTERN_SETTINGS.FREQ_DIV[b] <: silencer_stage.COMPLETION_STEPS_PHASE));
+    }
+    assign pattern_transition_invalid = if pattern_stage_finite ?
+        !(inside pattern_stage.TRANSITION_MODE {
+            params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
+        })
+    :
+        !(inside pattern_stage.TRANSITION_MODE {params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT})
+    ;
+    assign pattern_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|pattern_stage_ng)) | pattern_transition_invalid;
+
+    var silencer_reject: logic;
+    assign silencer_reject = is_strict(silencer_stage.FLAG) & ((|mod_now_ng) | (|pattern_now_ng));
+
+    enum state_t: logic<7> {
+        REQ_WR_VER_PATCH,
+        REQ_WR_VER_MINOR,
+        REQ_WR_VER_MAJOR,
+        REQ_WR_FUNCTION_BITS,
+        WR_FPGA_STATE_RD_CTL_FLAG,
+        REQ_RD_CTL_FLAG,
+        SET_DONE_0,
+        SET_DONE_1,
+        REQ_MOD_REQ_RD_BANK,
+        REQ_MOD_TRANSITION_MODE,
+        REQ_MOD_TRANSITION_VALUE_0,
+        REQ_MOD_TRANSITION_VALUE_1_RD_MOD_REQ_RD_BANK,
+        REQ_MOD_TRANSITION_VALUE_2_RD_MOD_TRANSITION_MODE,
+        REQ_MOD_TRANSITION_VALUE_3_RD_MOD_TRANSITION_VALUE_0,
+        REQ_MOD_CYCLE0_RD_MOD_TRANSITION_VALUE_1,
+        REQ_MOD_CYCLE1_RD_MOD_TRANSITION_VALUE_2,
+        REQ_MOD_FREQ_DIV0_RD_MOD_TRANSITION_VALUE_3,
+        REQ_MOD_FREQ_DIV1_RD_MOD_CYCLE0,
+        REQ_MOD_REP0_RD_MOD_CYCLE1,
+        REQ_MOD_REP1_RD_MOD_FREQ_DIV0,
+        RD_MOD_FREQ_DIV1,
+        RD_MOD_REP0,
+        RD_MOD_REP1,
+        MOD_VALIDATE,
+        MOD_COMMIT,
+        MOD_CLR_UPDATE_SETTINGS_BIT,
+        REQ_PATTERN_REQ_RD_BANK,
+        REQ_PATTERN_TRANSITION_MODE,
+        REQ_PATTERN_TRANSITION_VALUE_0,
+        REQ_PATTERN_TRANSITION_VALUE_1_RD_PATTERN_REQ_RD_BANK,
+        REQ_PATTERN_TRANSITION_VALUE_2_RD_PATTERN_TRANSITION_MODE,
+        REQ_PATTERN_TRANSITION_VALUE_3_RD_PATTERN_TRANSITION_VALUE_0,
+        REQ_PATTERN_MODE0_RD_PATTERN_TRANSITION_VALUE_1,
+        REQ_PATTERN_MODE1_RD_PATTERN_TRANSITION_VALUE_2,
+        REQ_PATTERN_CYCLE0_RD_PATTERN_TRANSITION_VALUE_3,
+        REQ_PATTERN_CYCLE1_RD_PATTERN_MODE0,
+        REQ_PATTERN_FREQ_DIV0_RD_PATTERN_MODE1,
+        REQ_PATTERN_FREQ_DIV1_RD_PATTERN_CYCLE0,
+        REQ_PATTERN_SOUND_SPEED0_RD_PATTERN_CYCLE1,
+        REQ_PATTERN_SOUND_SPEED1_RD_PATTERN_FREQ_DIV0,
+        REQ_PATTERN_REP0_RD_PATTERN_FREQ_DIV1,
+        REQ_PATTERN_REP1_RD_PATTERN_SOUND_SPEED0,
+        REQ_PATTERN_NUM_FOCI0_RD_PATTERN_SOUND_SPEED1,
+        REQ_PATTERN_NUM_FOCI1_RD_PATTERN_REP0,
+        RD_PATTERN_REP1,
+        RD_PATTERN_NUM_FOCI0,
+        RD_PATTERN_NUM_FOCI1,
+        PATTERN_VALIDATE,
+        PATTERN_COMMIT,
+        PATTERN_CLR_UPDATE_SETTINGS_BIT,
+        REQ_SILENCER_FLAG,
+        REQ_SILENCER_UPDATE_RATE_INTENSITY,
+        REQ_SILENCER_UPDATE_RATE_PHASE,
+        REQ_SILENCER_COMPLETION_STEPS_INTENSITY_RD_SILENCER_FLAG,
+        REQ_SILENCER_COMPLETION_STEPS_PHASE_RD_SILENCER_UPDATE_RATE_INTENSITY,
+        RD_SILENCER_UPDATE_RATE_PHASE,
+        RD_SILENCER_COMPLETION_STEPS_INTENSITY,
+        RD_SILENCER_COMPLETION_STEPS_PHASE,
+        SILENCER_VALIDATE,
+        SILENCER_COMMIT,
+        SILENCER_CLR_UPDATE_SETTINGS_BIT,
+        REQ_DEBUG_VALUE0_0,
+        REQ_DEBUG_VALUE0_1,
+        REQ_DEBUG_VALUE0_2,
+        REQ_DEBUG_VALUE0_3_RD_DEBUG_VALUE0_0,
+        REQ_DEBUG_VALUE1_0_RD_DEBUG_VALUE0_1,
+        REQ_DEBUG_VALUE1_1_RD_DEBUG_VALUE0_2,
+        REQ_DEBUG_VALUE1_2_RD_DEBUG_VALUE0_3,
+        REQ_DEBUG_VALUE1_3_RD_DEBUG_VALUE1_0,
+        REQ_DEBUG_VALUE2_0_RD_DEBUG_VALUE1_1,
+        REQ_DEBUG_VALUE2_1_RD_DEBUG_VALUE1_2,
+        REQ_DEBUG_VALUE2_2_RD_DEBUG_VALUE1_3,
+        REQ_DEBUG_VALUE2_3_RD_DEBUG_VALUE2_0,
+        REQ_DEBUG_VALUE3_0_RD_DEBUG_VALUE2_1,
+        REQ_DEBUG_VALUE3_1_RD_DEBUG_VALUE2_2,
+        REQ_DEBUG_VALUE3_2_RD_DEBUG_VALUE2_3,
+        REQ_DEBUG_VALUE3_3_RD_DEBUG_VALUE3_0,
+        RD_DEBUG_VALUE3_1,
+        RD_DEBUG_VALUE3_2,
+        RD_DEBUG_VALUE3_3,
+        DEBUG_COMMIT,
+        DEBUG_CLR_UPDATE_SETTINGS_BIT,
+        REQ_SYNC_TIME_0,
+        REQ_SYNC_TIME_1,
+        REQ_SYNC_TIME_2,
+        REQ_SYNC_TIME_3_RD_SYNC_TIME_0,
+        RD_SYNC_TIME_1,
+        RD_SYNC_TIME_2,
+        RD_SYNC_TIME_3,
+        SYNC_COMMIT,
+        SYNC_CLR_UPDATE_SETTINGS_BIT,
+    }
+
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    always_ff (CLK) {
+        if !ENABLE {
+            state = state_t::REQ_WR_VER_PATCH;
+            we = 1'b0;
+            fpga_state_prev = 16'hFFFF;
+            ctl_flags = 16'd0;
+            ctl_flags_cand = 16'd0;
+            set_result = 16'd0;
+            MOD_SETTINGS.UPDATE = 1'b0;
+            PATTERN_SETTINGS.UPDATE = 1'b0;
+            SILENCER_SETTINGS.UPDATE = 1'b0;
+            DEBUG_SETTINGS.UPDATE = 1'b0;
+            SYNC_SETTINGS.UPDATE = 1'b0;
+        } else {
+            case state {
+                state_t::REQ_WR_VER_PATCH: {
+                    we = 1'b1;
+                    din = {8'd0, params::VersionNumPatch};
+                    addr = params::ADDR::VERSION_NUM_PATCH;
+                    state = state_t::REQ_WR_VER_MINOR;
+                }
+                state_t::REQ_WR_VER_MINOR: {
+                    din = {8'd0, params::VersionNumMinor};
+                    addr = params::ADDR::VERSION_NUM_MINOR;
+                    state = state_t::REQ_WR_VER_MAJOR;
+                }
+                state_t::REQ_WR_VER_MAJOR: {
+                    din = {8'd0, params::VersionNumMajor};
+                    addr = params::ADDR::VERSION_NUM_MAJOR;
+                    state = state_t::REQ_WR_FUNCTION_BITS;
+                }
+                state_t::REQ_WR_FUNCTION_BITS: {
+                    din = {8'd0, function_bits};
+                    addr = params::ADDR::FUNCTION_BITS;
+                    state = state_t::REQ_RD_CTL_FLAG;
+                }
+                state_t::WR_FPGA_STATE_RD_CTL_FLAG: {
+                    addr = params::ADDR::FPGA_STATE;
+                    if fpga_state_din != fpga_state_prev {
+                        we = 1'b1;
+                        din = fpga_state_din;
+                        fpga_state_prev = fpga_state_din;
+                    } else {
+                        we = 1'b0;
+                    }
+                    if ctl_flags[params::CTL_FLAG_BIT::MOD_SET] {
+                        ctl_flags[params::CTL_FLAG_BIT::MOD_SET] = 1'b0;
+                        state = state_t::REQ_MOD_REQ_RD_BANK;
+                    } else if ctl_flags[params::CTL_FLAG_BIT::PATTERN_SET] {
+                        ctl_flags[params::CTL_FLAG_BIT::PATTERN_SET] = 1'b0;
+                        state = state_t::REQ_PATTERN_REQ_RD_BANK;
+                    } else if ctl_flags[params::CTL_FLAG_BIT::SILENCER_SET] {
+                        ctl_flags[params::CTL_FLAG_BIT::SILENCER_SET] = 1'b0;
+                        state = state_t::REQ_SILENCER_FLAG;
+                    } else if ctl_flags[params::CTL_FLAG_BIT::DEBUG_SET] {
+                        ctl_flags[params::CTL_FLAG_BIT::DEBUG_SET] = 1'b0;
+                        state = state_t::REQ_DEBUG_VALUE0_0;
+                    } else if ctl_flags[params::CTL_FLAG_BIT::SYNC_SET] {
+                        ctl_flags[params::CTL_FLAG_BIT::SYNC_SET] = 1'b0;
+                        state = state_t::REQ_SYNC_TIME_0;
+                    } else {
+                        ctl_flags_cand = dout;
+                        if dout == ctl_flags_cand {
+                            ctl_flags = dout;
+                            set_result[params::SetResultTransitionInvalidBit] = 1'b0;
+                        }
+                        state = state_t::REQ_RD_CTL_FLAG;
+                    }
+                }
+                state_t::REQ_RD_CTL_FLAG: {
+                    we = 1'b0;
+                    addr = params::ADDR::CTL_FLAG;
+                    state = state_t::WR_FPGA_STATE_RD_CTL_FLAG;
+                }
+                state_t::SET_DONE_0: {
+                    we = 1'b0;
+                    state = state_t::SET_DONE_1;
+                }
+                state_t::SET_DONE_1: {
+                    addr = params::ADDR::FPGA_STATE;
+                    state = state_t::REQ_RD_CTL_FLAG;
+                }
+                state_t::REQ_MOD_REQ_RD_BANK: {
+                    we = 1'b0;
+                    addr = params::ADDR::MOD_REQ_RD_BANK;
+                    state = state_t::REQ_MOD_TRANSITION_MODE;
+                }
+                state_t::REQ_MOD_TRANSITION_MODE: {
+                    addr = params::ADDR::MOD_TRANSITION_MODE;
+                    state = state_t::REQ_MOD_TRANSITION_VALUE_0;
+                }
+                state_t::REQ_MOD_TRANSITION_VALUE_0: {
+                    addr = params::ADDR::MOD_TRANSITION_VALUE_0;
+                    state = state_t::REQ_MOD_TRANSITION_VALUE_1_RD_MOD_REQ_RD_BANK;
+                }
+                state_t::REQ_MOD_TRANSITION_VALUE_1_RD_MOD_REQ_RD_BANK: {
+                    addr = params::ADDR::MOD_TRANSITION_VALUE_1;
+                    mod_stage.REQ_RD_BANK = dout[0];
+                    state = state_t::REQ_MOD_TRANSITION_VALUE_2_RD_MOD_TRANSITION_MODE;
+                }
+                state_t::REQ_MOD_TRANSITION_VALUE_2_RD_MOD_TRANSITION_MODE: {
+                    addr = params::ADDR::MOD_TRANSITION_VALUE_2;
+                    mod_stage.TRANSITION_MODE = dout[7:0];
+                    state = state_t::REQ_MOD_TRANSITION_VALUE_3_RD_MOD_TRANSITION_VALUE_0;
+                }
+                state_t::REQ_MOD_TRANSITION_VALUE_3_RD_MOD_TRANSITION_VALUE_0: {
+                    addr = params::ADDR::MOD_TRANSITION_VALUE_3;
+                    mod_stage.TRANSITION_VALUE[15:0] = dout;
+                    state = state_t::REQ_MOD_CYCLE0_RD_MOD_TRANSITION_VALUE_1;
+                }
+                state_t::REQ_MOD_CYCLE0_RD_MOD_TRANSITION_VALUE_1: {
+                    addr = params::ADDR::MOD_CYCLE0;
+                    mod_stage.TRANSITION_VALUE[31:16] = dout;
+                    state = state_t::REQ_MOD_CYCLE1_RD_MOD_TRANSITION_VALUE_2;
+                }
+                state_t::REQ_MOD_CYCLE1_RD_MOD_TRANSITION_VALUE_2: {
+                    addr = params::ADDR::MOD_CYCLE1;
+                    mod_stage.TRANSITION_VALUE[47:32] = dout;
+                    state = state_t::REQ_MOD_FREQ_DIV0_RD_MOD_TRANSITION_VALUE_3;
+                }
+                state_t::REQ_MOD_FREQ_DIV0_RD_MOD_TRANSITION_VALUE_3: {
+                    addr = params::ADDR::MOD_FREQ_DIV0;
+                    mod_stage.TRANSITION_VALUE[63:48] = dout;
+                    state = state_t::REQ_MOD_FREQ_DIV1_RD_MOD_CYCLE0;
+                }
+                state_t::REQ_MOD_FREQ_DIV1_RD_MOD_CYCLE0: {
+                    addr = params::ADDR::MOD_FREQ_DIV1;
+                    mod_stage.CYCLE[0] = dout;
+                    state = state_t::REQ_MOD_REP0_RD_MOD_CYCLE1;
+                }
+                state_t::REQ_MOD_REP0_RD_MOD_CYCLE1: {
+                    addr = params::ADDR::MOD_REP0;
+                    mod_stage.CYCLE[1] = dout;
+                    state = state_t::REQ_MOD_REP1_RD_MOD_FREQ_DIV0;
+                }
+                state_t::REQ_MOD_REP1_RD_MOD_FREQ_DIV0: {
+                    addr = params::ADDR::MOD_REP1;
+                    mod_stage.FREQ_DIV[0] = dout;
+                    state = state_t::RD_MOD_FREQ_DIV1;
+                }
+                state_t::RD_MOD_FREQ_DIV1: {
+                    mod_stage.FREQ_DIV[1] = dout;
+                    state = state_t::RD_MOD_REP0;
+                }
+                state_t::RD_MOD_REP0: {
+                    mod_stage.REP[0] = dout;
+                    state = state_t::RD_MOD_REP1;
+                }
+                state_t::RD_MOD_REP1: {
+                    mod_stage.REP[1] = dout;
+                    state = state_t::MOD_VALIDATE;
+                }
+                state_t::MOD_VALIDATE: {
+                    set_result[params::CTL_FLAG_BIT::MOD_SET] = mod_reject;
+                    set_result[params::SetResultTransitionInvalidBit] = set_result[params::SetResultTransitionInvalidBit]
+                        | mod_transition_invalid;
+                    state = state_t::MOD_COMMIT;
+                }
+                state_t::MOD_COMMIT: {
+                    if !set_result[params::CTL_FLAG_BIT::MOD_SET] {
+                        MOD_SETTINGS.REQ_RD_BANK = mod_stage.REQ_RD_BANK;
+                        MOD_SETTINGS.TRANSITION_MODE = mod_stage.TRANSITION_MODE;
+                        MOD_SETTINGS.TRANSITION_VALUE = mod_stage.TRANSITION_VALUE;
+                        MOD_SETTINGS.CYCLE[0] = mod_stage.CYCLE[0];
+                        MOD_SETTINGS.CYCLE[1] = mod_stage.CYCLE[1];
+                        MOD_SETTINGS.FREQ_DIV[0] = mod_stage.FREQ_DIV[0];
+                        MOD_SETTINGS.FREQ_DIV[1] = mod_stage.FREQ_DIV[1];
+                        MOD_SETTINGS.REP[0] = mod_stage.REP[0];
+                        MOD_SETTINGS.REP[1] = mod_stage.REP[1];
+                        MOD_SETTINGS.UPDATE = 1'b1;
+                    }
+                    we = 1'b1;
+                    addr = params::ADDR::SILENCER_SET_RESULT;
+                    din = set_result;
+                    state = state_t::MOD_CLR_UPDATE_SETTINGS_BIT;
+                }
+                state_t::MOD_CLR_UPDATE_SETTINGS_BIT: {
+                    MOD_SETTINGS.UPDATE = 1'b0;
+                    we = 1'b1;
+                    addr = params::ADDR::CTL_FLAG;
+                    din = ctl_flags;
+                    ctl_flags_cand = ctl_flags;
+                    state = state_t::SET_DONE_0;
+                }
+                state_t::REQ_PATTERN_REQ_RD_BANK: {
+                    we = 1'b0;
+                    addr = params::ADDR::PATTERN_REQ_RD_BANK;
+                    state = state_t::REQ_PATTERN_TRANSITION_MODE;
+                }
+                state_t::REQ_PATTERN_TRANSITION_MODE: {
+                    addr = params::ADDR::PATTERN_TRANSITION_MODE;
+                    state = state_t::REQ_PATTERN_TRANSITION_VALUE_0;
+                }
+                state_t::REQ_PATTERN_TRANSITION_VALUE_0: {
+                    addr = params::ADDR::PATTERN_TRANSITION_VALUE_0;
+                    state = state_t::REQ_PATTERN_TRANSITION_VALUE_1_RD_PATTERN_REQ_RD_BANK;
+                }
+                state_t::REQ_PATTERN_TRANSITION_VALUE_1_RD_PATTERN_REQ_RD_BANK: {
+                    addr = params::ADDR::PATTERN_TRANSITION_VALUE_1;
+                    pattern_stage.REQ_RD_BANK = dout[0];
+                    state = state_t::REQ_PATTERN_TRANSITION_VALUE_2_RD_PATTERN_TRANSITION_MODE;
+                }
+                state_t::REQ_PATTERN_TRANSITION_VALUE_2_RD_PATTERN_TRANSITION_MODE: {
+                    addr = params::ADDR::PATTERN_TRANSITION_VALUE_2;
+                    pattern_stage.TRANSITION_MODE = dout[7:0];
+                    state = state_t::REQ_PATTERN_TRANSITION_VALUE_3_RD_PATTERN_TRANSITION_VALUE_0;
+                }
+                state_t::REQ_PATTERN_TRANSITION_VALUE_3_RD_PATTERN_TRANSITION_VALUE_0: {
+                    addr = params::ADDR::PATTERN_TRANSITION_VALUE_3;
+                    pattern_stage.TRANSITION_VALUE[15:0] = dout;
+                    state = state_t::REQ_PATTERN_MODE0_RD_PATTERN_TRANSITION_VALUE_1;
+                }
+                state_t::REQ_PATTERN_MODE0_RD_PATTERN_TRANSITION_VALUE_1: {
+                    addr = params::ADDR::PATTERN_MODE0;
+                    pattern_stage.TRANSITION_VALUE[31:16] = dout;
+                    state = state_t::REQ_PATTERN_MODE1_RD_PATTERN_TRANSITION_VALUE_2;
+                }
+                state_t::REQ_PATTERN_MODE1_RD_PATTERN_TRANSITION_VALUE_2: {
+                    addr = params::ADDR::PATTERN_MODE1;
+                    pattern_stage.TRANSITION_VALUE[47:32] = dout;
+                    state = state_t::REQ_PATTERN_CYCLE0_RD_PATTERN_TRANSITION_VALUE_3;
+                }
+                state_t::REQ_PATTERN_CYCLE0_RD_PATTERN_TRANSITION_VALUE_3: {
+                    addr = params::ADDR::PATTERN_CYCLE0;
+                    pattern_stage.TRANSITION_VALUE[63:48] = dout;
+                    state = state_t::REQ_PATTERN_CYCLE1_RD_PATTERN_MODE0;
+                }
+                state_t::REQ_PATTERN_CYCLE1_RD_PATTERN_MODE0: {
+                    addr = params::ADDR::PATTERN_CYCLE1;
+                    pattern_stage.MODE[0] = dout[0];
+                    state = state_t::REQ_PATTERN_FREQ_DIV0_RD_PATTERN_MODE1;
+                }
+                state_t::REQ_PATTERN_FREQ_DIV0_RD_PATTERN_MODE1: {
+                    addr = params::ADDR::PATTERN_FREQ_DIV0;
+                    pattern_stage.MODE[1] = dout[0];
+                    state = state_t::REQ_PATTERN_FREQ_DIV1_RD_PATTERN_CYCLE0;
+                }
+                state_t::REQ_PATTERN_FREQ_DIV1_RD_PATTERN_CYCLE0: {
+                    addr = params::ADDR::PATTERN_FREQ_DIV1;
+                    pattern_stage.CYCLE[0] = dout;
+                    state = state_t::REQ_PATTERN_SOUND_SPEED0_RD_PATTERN_CYCLE1;
+                }
+                state_t::REQ_PATTERN_SOUND_SPEED0_RD_PATTERN_CYCLE1: {
+                    addr = params::ADDR::PATTERN_SOUND_SPEED0;
+                    pattern_stage.CYCLE[1] = dout;
+                    state = state_t::REQ_PATTERN_SOUND_SPEED1_RD_PATTERN_FREQ_DIV0;
+                }
+                state_t::REQ_PATTERN_SOUND_SPEED1_RD_PATTERN_FREQ_DIV0: {
+                    addr = params::ADDR::PATTERN_SOUND_SPEED1;
+                    pattern_stage.FREQ_DIV[0] = dout;
+                    state = state_t::REQ_PATTERN_REP0_RD_PATTERN_FREQ_DIV1;
+                }
+                state_t::REQ_PATTERN_REP0_RD_PATTERN_FREQ_DIV1: {
+                    addr = params::ADDR::PATTERN_REP0;
+                    pattern_stage.FREQ_DIV[1] = dout;
+                    state = state_t::REQ_PATTERN_REP1_RD_PATTERN_SOUND_SPEED0;
+                }
+                state_t::REQ_PATTERN_REP1_RD_PATTERN_SOUND_SPEED0: {
+                    addr = params::ADDR::PATTERN_REP1;
+                    pattern_stage.SOUND_SPEED[0] = dout;
+                    state = state_t::REQ_PATTERN_NUM_FOCI0_RD_PATTERN_SOUND_SPEED1;
+                }
+                state_t::REQ_PATTERN_NUM_FOCI0_RD_PATTERN_SOUND_SPEED1: {
+                    addr = params::ADDR::PATTERN_NUM_FOCI0;
+                    pattern_stage.SOUND_SPEED[1] = dout;
+                    state = state_t::REQ_PATTERN_NUM_FOCI1_RD_PATTERN_REP0;
+                }
+                state_t::REQ_PATTERN_NUM_FOCI1_RD_PATTERN_REP0: {
+                    addr = params::ADDR::PATTERN_NUM_FOCI1;
+                    pattern_stage.REP[0] = dout;
+                    state = state_t::RD_PATTERN_REP1;
+                }
+                state_t::RD_PATTERN_REP1: {
+                    pattern_stage.REP[1] = dout;
+                    state = state_t::RD_PATTERN_NUM_FOCI0;
+                }
+                state_t::RD_PATTERN_NUM_FOCI0: {
+                    pattern_stage.NUM_FOCI[0] = dout[7:0];
+                    state = state_t::RD_PATTERN_NUM_FOCI1;
+                }
+                state_t::RD_PATTERN_NUM_FOCI1: {
+                    pattern_stage.NUM_FOCI[1] = dout[7:0];
+                    state = state_t::PATTERN_VALIDATE;
+                }
+                state_t::PATTERN_VALIDATE: {
+                    set_result[params::CTL_FLAG_BIT::PATTERN_SET] = pattern_reject;
+                    set_result[params::SetResultTransitionInvalidBit] = set_result[params::SetResultTransitionInvalidBit]
+                        | pattern_transition_invalid;
+                    state = state_t::PATTERN_COMMIT;
+                }
+                state_t::PATTERN_COMMIT: {
+                    if !set_result[params::CTL_FLAG_BIT::PATTERN_SET] {
+                        PATTERN_SETTINGS.REQ_RD_BANK = pattern_stage.REQ_RD_BANK;
+                        PATTERN_SETTINGS.TRANSITION_MODE = pattern_stage.TRANSITION_MODE;
+                        PATTERN_SETTINGS.TRANSITION_VALUE = pattern_stage.TRANSITION_VALUE;
+                        PATTERN_SETTINGS.MODE[0] = pattern_stage.MODE[0];
+                        PATTERN_SETTINGS.MODE[1] = pattern_stage.MODE[1];
+                        PATTERN_SETTINGS.CYCLE[0] = pattern_stage.CYCLE[0];
+                        PATTERN_SETTINGS.CYCLE[1] = pattern_stage.CYCLE[1];
+                        PATTERN_SETTINGS.FREQ_DIV[0] = pattern_stage.FREQ_DIV[0];
+                        PATTERN_SETTINGS.FREQ_DIV[1] = pattern_stage.FREQ_DIV[1];
+                        PATTERN_SETTINGS.SOUND_SPEED[0] = pattern_stage.SOUND_SPEED[0];
+                        PATTERN_SETTINGS.SOUND_SPEED[1] = pattern_stage.SOUND_SPEED[1];
+                        PATTERN_SETTINGS.REP[0] = pattern_stage.REP[0];
+                        PATTERN_SETTINGS.REP[1] = pattern_stage.REP[1];
+                        PATTERN_SETTINGS.NUM_FOCI[0] = pattern_stage.NUM_FOCI[0];
+                        PATTERN_SETTINGS.NUM_FOCI[1] = pattern_stage.NUM_FOCI[1];
+                        PATTERN_SETTINGS.UPDATE = 1'b1;
+                    }
+                    we = 1'b1;
+                    addr = params::ADDR::SILENCER_SET_RESULT;
+                    din = set_result;
+                    state = state_t::PATTERN_CLR_UPDATE_SETTINGS_BIT;
+                }
+                state_t::PATTERN_CLR_UPDATE_SETTINGS_BIT: {
+                    PATTERN_SETTINGS.UPDATE = 1'b0;
+                    we = 1'b1;
+                    addr = params::ADDR::CTL_FLAG;
+                    din = ctl_flags;
+                    ctl_flags_cand = ctl_flags;
+                    state = state_t::SET_DONE_0;
+                }
+                state_t::REQ_SILENCER_FLAG: {
+                    we = 1'b0;
+                    addr = params::ADDR::SILENCER_FLAG;
+                    state = state_t::REQ_SILENCER_UPDATE_RATE_INTENSITY;
+                }
+                state_t::REQ_SILENCER_UPDATE_RATE_INTENSITY: {
+                    addr = params::ADDR::SILENCER_UPDATE_RATE_INTENSITY;
+                    state = state_t::REQ_SILENCER_UPDATE_RATE_PHASE;
+                }
+                state_t::REQ_SILENCER_UPDATE_RATE_PHASE: {
+                    addr = params::ADDR::SILENCER_UPDATE_RATE_PHASE;
+                    state = state_t::REQ_SILENCER_COMPLETION_STEPS_INTENSITY_RD_SILENCER_FLAG;
+                }
+                state_t::REQ_SILENCER_COMPLETION_STEPS_INTENSITY_RD_SILENCER_FLAG: {
+                    addr = params::ADDR::SILENCER_COMPLETION_STEPS_INTENSITY;
+                    silencer_stage.FLAG = dout[7:0];
+                    state = state_t::REQ_SILENCER_COMPLETION_STEPS_PHASE_RD_SILENCER_UPDATE_RATE_INTENSITY;
+                }
+                state_t::REQ_SILENCER_COMPLETION_STEPS_PHASE_RD_SILENCER_UPDATE_RATE_INTENSITY: {
+                    addr = params::ADDR::SILENCER_COMPLETION_STEPS_PHASE;
+                    silencer_stage.UPDATE_RATE_INTENSITY = dout;
+                    state = state_t::RD_SILENCER_UPDATE_RATE_PHASE;
+                }
+                state_t::RD_SILENCER_UPDATE_RATE_PHASE: {
+                    silencer_stage.UPDATE_RATE_PHASE = dout;
+                    state = state_t::RD_SILENCER_COMPLETION_STEPS_INTENSITY;
+                }
+                state_t::RD_SILENCER_COMPLETION_STEPS_INTENSITY: {
+                    silencer_stage.COMPLETION_STEPS_INTENSITY = dout;
+                    state = state_t::RD_SILENCER_COMPLETION_STEPS_PHASE;
+                }
+                state_t::RD_SILENCER_COMPLETION_STEPS_PHASE: {
+                    silencer_stage.COMPLETION_STEPS_PHASE = dout;
+                    state = state_t::SILENCER_VALIDATE;
+                }
+                state_t::SILENCER_VALIDATE: {
+                    set_result[params::CTL_FLAG_BIT::SILENCER_SET] = silencer_reject;
+                    state = state_t::SILENCER_COMMIT;
+                }
+                state_t::SILENCER_COMMIT: {
+                    if !set_result[params::CTL_FLAG_BIT::SILENCER_SET] {
+                        SILENCER_SETTINGS.FLAG = silencer_stage.FLAG;
+                        SILENCER_SETTINGS.UPDATE_RATE_INTENSITY = silencer_stage.UPDATE_RATE_INTENSITY;
+                        SILENCER_SETTINGS.UPDATE_RATE_PHASE = silencer_stage.UPDATE_RATE_PHASE;
+                        SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY = silencer_stage.COMPLETION_STEPS_INTENSITY;
+                        SILENCER_SETTINGS.COMPLETION_STEPS_PHASE = silencer_stage.COMPLETION_STEPS_PHASE;
+                        SILENCER_SETTINGS.UPDATE = 1'b1;
+                    }
+                    we = 1'b1;
+                    addr = params::ADDR::SILENCER_SET_RESULT;
+                    din = set_result;
+                    state = state_t::SILENCER_CLR_UPDATE_SETTINGS_BIT;
+                }
+                state_t::SILENCER_CLR_UPDATE_SETTINGS_BIT: {
+                    SILENCER_SETTINGS.UPDATE = 1'b0;
+                    we = 1'b1;
+                    addr = params::ADDR::CTL_FLAG;
+                    din = ctl_flags;
+                    ctl_flags_cand = ctl_flags;
+                    state = state_t::SET_DONE_0;
+                }
+                state_t::REQ_DEBUG_VALUE0_0: {
+                    we = 1'b0;
+                    addr = params::ADDR::DEBUG_VALUE0_0;
+                    state = state_t::REQ_DEBUG_VALUE0_1;
+                }
+                state_t::REQ_DEBUG_VALUE0_1: {
+                    addr = params::ADDR::DEBUG_VALUE0_1;
+                    state = state_t::REQ_DEBUG_VALUE0_2;
+                }
+                state_t::REQ_DEBUG_VALUE0_2: {
+                    addr = params::ADDR::DEBUG_VALUE0_2;
+                    state = state_t::REQ_DEBUG_VALUE0_3_RD_DEBUG_VALUE0_0;
+                }
+                state_t::REQ_DEBUG_VALUE0_3_RD_DEBUG_VALUE0_0: {
+                    addr = params::ADDR::DEBUG_VALUE0_3;
+                    DEBUG_SETTINGS.VALUE[0][15:0] = dout;
+                    state = state_t::REQ_DEBUG_VALUE1_0_RD_DEBUG_VALUE0_1;
+                }
+                state_t::REQ_DEBUG_VALUE1_0_RD_DEBUG_VALUE0_1: {
+                    addr = params::ADDR::DEBUG_VALUE1_0;
+                    DEBUG_SETTINGS.VALUE[0][31:16] = dout;
+                    state = state_t::REQ_DEBUG_VALUE1_1_RD_DEBUG_VALUE0_2;
+                }
+                state_t::REQ_DEBUG_VALUE1_1_RD_DEBUG_VALUE0_2: {
+                    addr = params::ADDR::DEBUG_VALUE1_1;
+                    DEBUG_SETTINGS.VALUE[0][47:32] = dout;
+                    state = state_t::REQ_DEBUG_VALUE1_2_RD_DEBUG_VALUE0_3;
+                }
+                state_t::REQ_DEBUG_VALUE1_2_RD_DEBUG_VALUE0_3: {
+                    addr = params::ADDR::DEBUG_VALUE1_2;
+                    DEBUG_SETTINGS.VALUE[0][63:48] = dout;
+                    state = state_t::REQ_DEBUG_VALUE1_3_RD_DEBUG_VALUE1_0;
+                }
+                state_t::REQ_DEBUG_VALUE1_3_RD_DEBUG_VALUE1_0: {
+                    addr = params::ADDR::DEBUG_VALUE1_3;
+                    DEBUG_SETTINGS.VALUE[1][15:0] = dout;
+                    state = state_t::REQ_DEBUG_VALUE2_0_RD_DEBUG_VALUE1_1;
+                }
+                state_t::REQ_DEBUG_VALUE2_0_RD_DEBUG_VALUE1_1: {
+                    addr = params::ADDR::DEBUG_VALUE2_0;
+                    DEBUG_SETTINGS.VALUE[1][31:16] = dout;
+                    state = state_t::REQ_DEBUG_VALUE2_1_RD_DEBUG_VALUE1_2;
+                }
+                state_t::REQ_DEBUG_VALUE2_1_RD_DEBUG_VALUE1_2: {
+                    addr = params::ADDR::DEBUG_VALUE2_1;
+                    DEBUG_SETTINGS.VALUE[1][47:32] = dout;
+                    state = state_t::REQ_DEBUG_VALUE2_2_RD_DEBUG_VALUE1_3;
+                }
+                state_t::REQ_DEBUG_VALUE2_2_RD_DEBUG_VALUE1_3: {
+                    addr = params::ADDR::DEBUG_VALUE2_2;
+                    DEBUG_SETTINGS.VALUE[1][63:48] = dout;
+                    state = state_t::REQ_DEBUG_VALUE2_3_RD_DEBUG_VALUE2_0;
+                }
+                state_t::REQ_DEBUG_VALUE2_3_RD_DEBUG_VALUE2_0: {
+                    addr = params::ADDR::DEBUG_VALUE2_3;
+                    DEBUG_SETTINGS.VALUE[2][15:0] = dout;
+                    state = state_t::REQ_DEBUG_VALUE3_0_RD_DEBUG_VALUE2_1;
+                }
+                state_t::REQ_DEBUG_VALUE3_0_RD_DEBUG_VALUE2_1: {
+                    addr = params::ADDR::DEBUG_VALUE3_0;
+                    DEBUG_SETTINGS.VALUE[2][31:16] = dout;
+                    state = state_t::REQ_DEBUG_VALUE3_1_RD_DEBUG_VALUE2_2;
+                }
+                state_t::REQ_DEBUG_VALUE3_1_RD_DEBUG_VALUE2_2: {
+                    addr = params::ADDR::DEBUG_VALUE3_1;
+                    DEBUG_SETTINGS.VALUE[2][47:32] = dout;
+                    state = state_t::REQ_DEBUG_VALUE3_2_RD_DEBUG_VALUE2_3;
+                }
+                state_t::REQ_DEBUG_VALUE3_2_RD_DEBUG_VALUE2_3: {
+                    addr = params::ADDR::DEBUG_VALUE3_2;
+                    DEBUG_SETTINGS.VALUE[2][63:48] = dout;
+                    state = state_t::REQ_DEBUG_VALUE3_3_RD_DEBUG_VALUE3_0;
+                }
+                state_t::REQ_DEBUG_VALUE3_3_RD_DEBUG_VALUE3_0: {
+                    addr = params::ADDR::DEBUG_VALUE3_3;
+                    DEBUG_SETTINGS.VALUE[3][15:0] = dout;
+                    state = state_t::RD_DEBUG_VALUE3_1;
+                }
+                state_t::RD_DEBUG_VALUE3_1: {
+                    DEBUG_SETTINGS.VALUE[3][31:16] = dout;
+                    state = state_t::RD_DEBUG_VALUE3_2;
+                }
+                state_t::RD_DEBUG_VALUE3_2: {
+                    DEBUG_SETTINGS.VALUE[3][47:32] = dout;
+                    state = state_t::RD_DEBUG_VALUE3_3;
+                }
+                state_t::RD_DEBUG_VALUE3_3: {
+                    DEBUG_SETTINGS.VALUE[3][63:48] = dout;
+                    state = state_t::DEBUG_COMMIT;
+                }
+                state_t::DEBUG_COMMIT: {
+                    DEBUG_SETTINGS.UPDATE = 1'b1;
+                    state = state_t::DEBUG_CLR_UPDATE_SETTINGS_BIT;
+                }
+                state_t::DEBUG_CLR_UPDATE_SETTINGS_BIT: {
+                    DEBUG_SETTINGS.UPDATE = 1'b0;
+                    we = 1'b1;
+                    addr = params::ADDR::CTL_FLAG;
+                    din = ctl_flags;
+                    ctl_flags_cand = ctl_flags;
+                    state = state_t::SET_DONE_0;
+                }
+                state_t::REQ_SYNC_TIME_0: {
+                    we = 1'b0;
+                    addr = params::ADDR::SYNC_TIME_0;
+                    state = state_t::REQ_SYNC_TIME_1;
+                }
+                state_t::REQ_SYNC_TIME_1: {
+                    addr = params::ADDR::SYNC_TIME_1;
+                    state = state_t::REQ_SYNC_TIME_2;
+                }
+                state_t::REQ_SYNC_TIME_2: {
+                    addr = params::ADDR::SYNC_TIME_2;
+                    state = state_t::REQ_SYNC_TIME_3_RD_SYNC_TIME_0;
+                }
+                state_t::REQ_SYNC_TIME_3_RD_SYNC_TIME_0: {
+                    addr = params::ADDR::SYNC_TIME_3;
+                    SYNC_SETTINGS.SYNC_TIME[15:0] = dout;
+                    state = state_t::RD_SYNC_TIME_1;
+                }
+                state_t::RD_SYNC_TIME_1: {
+                    SYNC_SETTINGS.SYNC_TIME[31:16] = dout;
+                    state = state_t::RD_SYNC_TIME_2;
+                }
+                state_t::RD_SYNC_TIME_2: {
+                    SYNC_SETTINGS.SYNC_TIME[47:32] = dout;
+                    state = state_t::RD_SYNC_TIME_3;
+                }
+                state_t::RD_SYNC_TIME_3: {
+                    SYNC_SETTINGS.SYNC_TIME[63:48] = dout;
+                    state = state_t::SYNC_COMMIT;
+                }
+                state_t::SYNC_COMMIT: {
+                    SYNC_SETTINGS.UPDATE = 1'b1;
+                    state = state_t::SYNC_CLR_UPDATE_SETTINGS_BIT;
+                }
+                state_t::SYNC_CLR_UPDATE_SETTINGS_BIT: {
+                    SYNC_SETTINGS.UPDATE = 1'b0;
+                    we = 1'b1;
+                    addr = params::ADDR::CTL_FLAG;
+                    din = ctl_flags;
+                    ctl_flags_cand = ctl_flags;
+                    state = state_t::SET_DONE_0;
+                }
+                default: {
+                    state = state_t::WR_FPGA_STATE_RD_CTL_FLAG;
+                }
+            }
+        }
+    }
+
+    initial {
+        state = state_t::REQ_WR_VER_PATCH;
+        we = 1'b0;
+        fpga_state_prev = 16'hFFFF;
+        ctl_flags = 16'd0;
+        ctl_flags_cand = 16'd0;
+        set_result = 16'd0;
+        MOD_SETTINGS.UPDATE = 1'b0;
+        MOD_SETTINGS.REQ_RD_BANK = 1'd0;
+        MOD_SETTINGS.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        MOD_SETTINGS.TRANSITION_VALUE = 64'd0;
+        MOD_SETTINGS.CYCLE[0] = 16'd1;
+        MOD_SETTINGS.CYCLE[1] = 16'd1;
+        MOD_SETTINGS.FREQ_DIV[0] = 16'd10;
+        MOD_SETTINGS.FREQ_DIV[1] = 16'd10;
+        MOD_SETTINGS.REP[0] = 16'hFFFF;
+        MOD_SETTINGS.REP[1] = 16'hFFFF;
+        PATTERN_SETTINGS.UPDATE = 1'b0;
+        PATTERN_SETTINGS.REQ_RD_BANK = 1'd0;
+        PATTERN_SETTINGS.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        PATTERN_SETTINGS.TRANSITION_VALUE = 64'd0;
+        PATTERN_SETTINGS.MODE[0] = params::EMISSION_TYPE::RAW;
+        PATTERN_SETTINGS.MODE[1] = params::EMISSION_TYPE::RAW;
+        PATTERN_SETTINGS.CYCLE[0] = 16'd0;
+        PATTERN_SETTINGS.CYCLE[1] = 16'd0;
+        PATTERN_SETTINGS.FREQ_DIV[0] = 16'hFFFF;
+        PATTERN_SETTINGS.FREQ_DIV[1] = 16'hFFFF;
+        PATTERN_SETTINGS.SOUND_SPEED[0] = 16'd0;
+        PATTERN_SETTINGS.SOUND_SPEED[1] = 16'd0;
+        PATTERN_SETTINGS.REP[0] = 16'hFFFF;
+        PATTERN_SETTINGS.REP[1] = 16'hFFFF;
+        PATTERN_SETTINGS.NUM_FOCI[0] = 8'd1;
+        PATTERN_SETTINGS.NUM_FOCI[1] = 8'd1;
+        SILENCER_SETTINGS.UPDATE = 1'b0;
+        SILENCER_SETTINGS.FLAG = 8'd0;
+        SILENCER_SETTINGS.UPDATE_RATE_INTENSITY = 16'd256;
+        SILENCER_SETTINGS.UPDATE_RATE_PHASE = 16'd256;
+        SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY = 16'd10;
+        SILENCER_SETTINGS.COMPLETION_STEPS_PHASE = 16'd40;
+        DEBUG_SETTINGS.UPDATE = 1'b0;
+        DEBUG_SETTINGS.VALUE[0] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        DEBUG_SETTINGS.VALUE[1] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        DEBUG_SETTINGS.VALUE[2] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        DEBUG_SETTINGS.VALUE[3] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        SYNC_SETTINGS.UPDATE = 1'b0;
+        SYNC_SETTINGS.SYNC_TIME = 64'd0;
+    }
+}
+
+#[test(test_controller)]
+module test_controller {
+    const WQ: u32 = 64;
+    const NCASE: u32 = 64;
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u32>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var value: logic<16>;
+    var wq_addr: logic<16> [WQ];
+    var wq_data: logic<16> [WQ];
+    var wq_n: u32;
+    var wait_limit: u32;
+    var done: logic;
+    var thermo: logic;
+    var pattern_bank: logic;
+    var mod_bank: logic;
+    var pattern_ext_active: logic;
+    var mod_ext_active: logic;
+    var pattern_cycle: logic<16>;
+    var pattern_stopped: logic;
+    var mod_stopped: logic;
+    var pattern_transition_pending: logic;
+    var mod_transition_pending: logic;
+    var sync_resync_count: logic<8>;
+    var gpio_in: logic [4];
+    var mod_settings: settings::mod_settings_t;
+    var pattern_settings: settings::pattern_settings_t;
+    var silencer_settings: settings::silencer_settings_t;
+    var sync_settings: settings::sync_settings_t;
+    var debug_settings: settings::debug_settings_t;
+    var force_fan: logic;
+    var failsafe: logic;
+    inst dut_bus: cnt_bus_if;
+
+    var enable: logic;
+    #[allow(initial_assign)]
+    var enable_d: logic;
+    var glitch: logic;
+    var glitch_value: logic<16>;
+    var idle_check: logic;
+    var expected_force_fan: logic;
+    var expected_gpio_in: logic [4];
+    #[allow(initial_assign)]
+    var idle_errors: u32;
+    #[allow(initial_assign)]
+    var we_while_disabled: u32;
+    #[allow(initial_assign)]
+    var mod_updates: u32;
+    #[allow(initial_assign)]
+    var pattern_updates: u32;
+    #[allow(initial_assign)]
+    var silencer_updates: u32;
+    var updates_prev: u32;
+    var mod_in: settings::mod_settings_t;
+    var pattern_in: settings::pattern_settings_t;
+    var silencer_in: settings::silencer_settings_t;
+    var sync_in: settings::sync_settings_t;
+    var debug_in: settings::debug_settings_t;
+    var mod_prev: settings::mod_settings_t;
+    var pattern_prev: settings::pattern_settings_t;
+    var silencer_prev: settings::silencer_settings_t;
+    var cases: logic<83> [NCASE];
+    var ncase: u32;
+    var four: u32;
+    var eight: u32;
+    var row: logic<83>;
+    var kind: logic<2>;
+    var req: logic;
+    var mode: logic<8>;
+    var arg_a: logic<16>;
+    var arg_b: logic<16>;
+    var rep0: logic<16>;
+    var rep1: logic<16>;
+    var expect_reject: logic;
+    var inv: logic<2>;
+    var post: logic<2>;
+    var flag_mask: logic<16>;
+    var rejected: logic;
+
+    assign mem_bus.BUS_CLK = bus;
+    assign cnt_bus.WE = dut_bus.WE;
+    assign cnt_bus.ADDR = dut_bus.ADDR;
+    assign cnt_bus.DIN = dut_bus.DIN;
+    assign dut_bus.DOUT = if glitch ? glitch_value : cnt_bus.DOUT;
+
+    unsafe (cdc) {
+        inst mem: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    inst dut: controller (
+        CLK: clk,
+        ENABLE: enable,
+        THERMO: thermo,
+        PATTERN_BANK: pattern_bank,
+        MOD_BANK: mod_bank,
+        PATTERN_EXT_ACTIVE: pattern_ext_active,
+        MOD_EXT_ACTIVE: mod_ext_active,
+        PATTERN_CYCLE: pattern_cycle,
+        PATTERN_STOPPED: pattern_stopped,
+        MOD_STOPPED: mod_stopped,
+        PATTERN_TRANSITION_PENDING: pattern_transition_pending,
+        MOD_TRANSITION_PENDING: mod_transition_pending,
+        SYNC_RESYNC_COUNT: sync_resync_count,
+        cnt_bus: dut_bus,
+        MOD_SETTINGS: mod_settings,
+        PATTERN_SETTINGS: pattern_settings,
+        SILENCER_SETTINGS: silencer_settings,
+        SYNC_SETTINGS: sync_settings,
+        DEBUG_SETTINGS: debug_settings,
+        FORCE_FAN: force_fan,
+        FAILSAFE: failsafe,
+        GPIO_IN: gpio_in,
+    );
+
+    always_ff (clk) {
+        enable_d = enable;
+        if !enable & !enable_d & dut_bus.WE {
+            we_while_disabled = we_while_disabled + 1;
+        }
+        if mod_settings.UPDATE {
+            mod_updates = mod_updates + 1;
+        }
+        if pattern_settings.UPDATE {
+            pattern_updates = pattern_updates + 1;
+        }
+        if silencer_settings.UPDATE {
+            silencer_updates = silencer_updates + 1;
+        }
+        if idle_check {
+            if mod_settings.UPDATE | pattern_settings.UPDATE | silencer_settings.UPDATE | debug_settings.UPDATE
+                | sync_settings.UPDATE | (force_fan != expected_force_fan) | (gpio_in[0] != expected_gpio_in[0])
+                | (gpio_in[1] != expected_gpio_in[1]) | (gpio_in[2] != expected_gpio_in[2])
+                | (gpio_in[3] != expected_gpio_in[3]) {
+                idle_errors = idle_errors + 1;
+            }
+        }
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        wq_n = 0;
+        wait_limit = 4096;
+        enable = 1'b0;
+        enable_d = 1'b0;
+        glitch = 1'b0;
+        glitch_value = 16'd0;
+        idle_check = 1'b0;
+        idle_errors = 0;
+        we_while_disabled = 0;
+        mod_updates = 0;
+        pattern_updates = 0;
+        silencer_updates = 0;
+        four = 4;
+        eight = 8;
+        thermo = 1'b1;
+        mod_bank = 1'b1;
+        pattern_bank = 1'b0;
+        mod_ext_active = 1'b0;
+        pattern_ext_active = 1'b0;
+        pattern_cycle = 16'd5;
+        pattern_stopped = 1'b1;
+        mod_stopped = 1'b0;
+        pattern_transition_pending = 1'b1;
+        mod_transition_pending = 1'b0;
+        sync_resync_count = 8'd7;
+        cases[0] = {2'd2, 1'b0, 8'h00, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[1] = {2'd1, 1'b0, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[2] = {2'd0, 1'b0, 8'hFF, 16'd5, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[3] = {2'd0, 1'b1, 8'h01, 16'd5, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[4] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[5] = {2'd0, 1'b0, 8'hF0, 16'd100, 16'd5, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[6] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[7] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[8] = {2'd0, 1'b0, 8'h00, 16'd100, 16'd5, 16'h0000, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b1};
+        cases[9] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b1};
+        cases[10] = {2'd0, 1'b0, 8'hFF, 16'd100, 16'd5, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[11] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[12] = {2'd0, 1'b0, 8'hFF, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[13] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[14] = {2'd0, 1'b0, 8'hF0, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[15] = {2'd0, 1'b0, 8'hFF, 16'd7, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[16] = {2'd0, 1'b0, 8'hFF, 16'd8, 16'd3, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[17] = {2'd0, 1'b1, 8'h01, 16'd3, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[18] = {2'd0, 1'b1, 8'h01, 16'd8, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[19] = {2'd0, 1'b1, 8'hFF, 16'd3, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[20] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b0, 1'b0, 1'b0};
+        cases[21] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd40, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[22] = {2'd1, 1'b0, 8'hFF, 16'd39, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[23] = {2'd1, 1'b0, 8'hFF, 16'd40, 16'd7, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[24] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd41, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[25] = {2'd2, 1'b0, 8'h02, 16'd41, 16'd8, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[26] = {2'd2, 1'b0, 8'h03, 16'd200, 16'd200, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[27] = {2'd0, 1'b1, 8'hFF, 16'd3, 16'd1, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[28] = {2'd1, 1'b0, 8'hFF, 16'd1, 16'd1, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[29] = {2'd2, 1'b0, 8'h02, 16'd2, 16'd2, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[30] = {2'd2, 1'b0, 8'h00, 16'd200, 16'd200, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[31] = {2'd2, 1'b0, 8'h02, 16'd2, 16'd2, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd1, 1'b1, 1'b0, 1'b0};
+        cases[32] = {2'd1, 1'b0, 8'hFF, 16'd1, 16'd1, 16'hFFFF, 16'hFFFF, 1'b0, 2'd0, 2'd2, 1'b1, 1'b0, 1'b0};
+        cases[33] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[34] = {2'd1, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[35] = {2'd0, 1'b1, 8'hF0, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[36] = {2'd1, 1'b1, 8'hF0, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[37] = {2'd0, 1'b1, 8'h03, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[38] = {2'd1, 1'b1, 8'h03, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[39] = {2'd0, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[40] = {2'd1, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[41] = {2'd0, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[42] = {2'd1, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[43] = {2'd0, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[44] = {2'd1, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[45] = {2'd0, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[46] = {2'd1, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[47] = {2'd0, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[48] = {2'd1, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[49] = {2'd0, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[50] = {2'd1, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[51] = {2'd0, 1'b1, 8'h03, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[52] = {2'd1, 1'b1, 8'h03, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[53] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[54] = {2'd1, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[55] = {2'd0, 1'b1, 8'hF0, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[56] = {2'd1, 1'b1, 8'hF0, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[57] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[58] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b1, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[59] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[60] = {2'd2, 1'b0, 8'h02, 16'd200, 16'd200, 16'h0000, 16'h0000, 1'b1, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[61] = {2'd2, 1'b0, 8'h00, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        ncase = 62;
+        mod_in.UPDATE = 1'b1;
+        mod_in.REQ_RD_BANK = rnd.get_range(0, 1) as 1;
+        mod_in.TRANSITION_VALUE = {
+            rnd.get_range(0, 65535) as 16, rnd.get_range(0, 65535) as 16, rnd.get_range(0, 65535) as 16,
+            rnd.get_range(0, 65535) as 16
+        };
+        mod_in.CYCLE[0] = rnd.get_range(0, 65535) as 16;
+        mod_in.CYCLE[1] = rnd.get_range(0, 65535) as 16;
+        mod_in.FREQ_DIV[0] = rnd.get_range(0, 65535) as 16;
+        mod_in.FREQ_DIV[1] = rnd.get_range(0, 65535) as 16;
+        mod_in.REP[0] = rnd.get_range(0, 65535) as 16;
+        mod_in.REP[1] = rnd.get_range(0, 65535) as 16;
+        if mod_in.REP[mod_in.REQ_RD_BANK] == params::RepInfinite {
+            mod_in.TRANSITION_MODE = 8'hFF;
+        } else {
+            mod_in.TRANSITION_MODE = params::TRANSITION_MODE::SYS_TIME;
+        }
+        pattern_in.UPDATE = 1'b1;
+        pattern_in.REQ_RD_BANK = rnd.get_range(0, 1) as 1;
+        pattern_in.TRANSITION_VALUE = {
+            rnd.get_range(0, 65535) as 16, rnd.get_range(0, 65535) as 16, rnd.get_range(0, 65535) as 16,
+            rnd.get_range(0, 65535) as 16
+        };
+        pattern_in.MODE[0] = rnd.get_range(0, 1) as 1;
+        pattern_in.MODE[1] = rnd.get_range(0, 1) as 1;
+        pattern_in.CYCLE[0] = rnd.get_range(0, 65535) as 16;
+        pattern_in.CYCLE[1] = rnd.get_range(0, 65535) as 16;
+        pattern_in.FREQ_DIV[0] = rnd.get_range(0, 65535) as 16;
+        pattern_in.FREQ_DIV[1] = rnd.get_range(0, 65535) as 16;
+        pattern_in.REP[0] = rnd.get_range(0, 65535) as 16;
+        pattern_in.REP[1] = rnd.get_range(0, 65535) as 16;
+        if pattern_in.REP[pattern_in.REQ_RD_BANK] == params::RepInfinite {
+            pattern_in.TRANSITION_MODE = params::TRANSITION_MODE::EXT;
+        } else {
+            pattern_in.TRANSITION_MODE = params::TRANSITION_MODE::GPIO;
+        }
+        pattern_in.SOUND_SPEED[0] = rnd.get_range(0, 65535) as 16;
+        pattern_in.SOUND_SPEED[1] = rnd.get_range(0, 65535) as 16;
+        pattern_in.NUM_FOCI[0] = rnd.get_range(0, 8) as 8;
+        pattern_in.NUM_FOCI[1] = rnd.get_range(0, 8) as 8;
+        silencer_in.UPDATE = 1'b1;
+        silencer_in.FLAG = (rnd.get_range(0, 255) as 8) & 8'hFD;
+        silencer_in.UPDATE_RATE_INTENSITY = rnd.get_range(0, 255) as 16;
+        silencer_in.UPDATE_RATE_PHASE = rnd.get_range(0, 255) as 16;
+        silencer_in.COMPLETION_STEPS_INTENSITY = rnd.get_range(0, 255) as 16;
+        silencer_in.COMPLETION_STEPS_PHASE = rnd.get_range(0, 255) as 16;
+        sync_in.UPDATE = 1'b1;
+        sync_in.SYNC_TIME = {
+            rnd.get_range(0, 65535) as 16, rnd.get_range(0, 65535) as 16, rnd.get_range(0, 65535) as 16,
+            rnd.get_range(0, 65535) as 16
+        };
+        debug_in.UPDATE = 1'b1;
+        debug_in.VALUE[0] = {48'd0, rnd.get_range(0, 65535) as 16};
+        debug_in.VALUE[1] = {48'd0, rnd.get_range(0, 65535) as 16};
+        debug_in.VALUE[2] = {48'd0, rnd.get_range(0, 65535) as 16};
+        debug_in.VALUE[3] = {48'd0, rnd.get_range(0, 65535) as 16};
+
+        clk.start(40000000);
+        clk.next(11);
+        enable = 1'b1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REQ_RD_BANK};
+        wq_data[wq_n] = {15'd0, mod_in.REQ_RD_BANK};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_MODE};
+        wq_data[wq_n] = {8'd0, mod_in.TRANSITION_MODE};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_0};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_1};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_2};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_3};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_CYCLE0};
+        wq_data[wq_n] = mod_in.CYCLE[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_FREQ_DIV0};
+        wq_data[wq_n] = mod_in.FREQ_DIV[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_CYCLE1};
+        wq_data[wq_n] = mod_in.CYCLE[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_FREQ_DIV1};
+        wq_data[wq_n] = mod_in.FREQ_DIV[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REP0};
+        wq_data[wq_n] = mod_in.REP[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REP1};
+        wq_data[wq_n] = mod_in.REP[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MODE0};
+        wq_data[wq_n] = {15'd0, pattern_in.MODE[0]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MODE1};
+        wq_data[wq_n] = {15'd0, pattern_in.MODE[1]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REQ_RD_BANK};
+        wq_data[wq_n] = {15'd0, pattern_in.REQ_RD_BANK};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_MODE};
+        wq_data[wq_n] = {8'd0, pattern_in.TRANSITION_MODE};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_0};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_1};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_2};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_3};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_CYCLE0};
+        wq_data[wq_n] = pattern_in.CYCLE[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_FREQ_DIV0};
+        wq_data[wq_n] = pattern_in.FREQ_DIV[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_CYCLE1};
+        wq_data[wq_n] = pattern_in.CYCLE[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_FREQ_DIV1};
+        wq_data[wq_n] = pattern_in.FREQ_DIV[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REP0};
+        wq_data[wq_n] = pattern_in.REP[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REP1};
+        wq_data[wq_n] = pattern_in.REP[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_SOUND_SPEED0};
+        wq_data[wq_n] = pattern_in.SOUND_SPEED[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_SOUND_SPEED1};
+        wq_data[wq_n] = pattern_in.SOUND_SPEED[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_NUM_FOCI0};
+        wq_data[wq_n] = {8'd0, pattern_in.NUM_FOCI[0]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_NUM_FOCI1};
+        wq_data[wq_n] = {8'd0, pattern_in.NUM_FOCI[1]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_FLAG};
+        wq_data[wq_n] = {8'd0, silencer_in.FLAG};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_UPDATE_RATE_INTENSITY};
+        wq_data[wq_n] = silencer_in.UPDATE_RATE_INTENSITY;
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_UPDATE_RATE_PHASE};
+        wq_data[wq_n] = silencer_in.UPDATE_RATE_PHASE;
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_COMPLETION_STEPS_INTENSITY};
+        wq_data[wq_n] = silencer_in.COMPLETION_STEPS_INTENSITY;
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_COMPLETION_STEPS_PHASE};
+        wq_data[wq_n] = silencer_in.COMPLETION_STEPS_PHASE;
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SYNC_TIME_0};
+        wq_data[wq_n] = sync_in.SYNC_TIME[15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SYNC_TIME_1};
+        wq_data[wq_n] = sync_in.SYNC_TIME[31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SYNC_TIME_2};
+        wq_data[wq_n] = sync_in.SYNC_TIME[47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SYNC_TIME_3};
+        wq_data[wq_n] = sync_in.SYNC_TIME[63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE0_0};
+        wq_data[wq_n] = debug_in.VALUE[0][15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE0_1};
+        wq_data[wq_n] = debug_in.VALUE[0][31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE0_2};
+        wq_data[wq_n] = debug_in.VALUE[0][47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE0_3};
+        wq_data[wq_n] = debug_in.VALUE[0][63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE1_0};
+        wq_data[wq_n] = debug_in.VALUE[1][15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE1_1};
+        wq_data[wq_n] = debug_in.VALUE[1][31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE1_2};
+        wq_data[wq_n] = debug_in.VALUE[1][47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE1_3};
+        wq_data[wq_n] = debug_in.VALUE[1][63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE2_0};
+        wq_data[wq_n] = debug_in.VALUE[2][15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE2_1};
+        wq_data[wq_n] = debug_in.VALUE[2][31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE2_2};
+        wq_data[wq_n] = debug_in.VALUE[2][47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE2_3};
+        wq_data[wq_n] = debug_in.VALUE[2][63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE3_0};
+        wq_data[wq_n] = debug_in.VALUE[3][15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE3_1};
+        wq_data[wq_n] = debug_in.VALUE[3][31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE3_2};
+        wq_data[wq_n] = debug_in.VALUE[3][47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::DEBUG_VALUE3_3};
+        wq_data[wq_n] = debug_in.VALUE[3][63:48];
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h0037;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if mod_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(mod_settings.UPDATE == mod_in.UPDATE);
+        $assert(mod_settings.REQ_RD_BANK == mod_in.REQ_RD_BANK);
+        $assert(mod_settings.TRANSITION_MODE == mod_in.TRANSITION_MODE);
+        $assert(mod_settings.TRANSITION_VALUE == mod_in.TRANSITION_VALUE);
+        $assert(mod_settings.CYCLE[0] == mod_in.CYCLE[0]);
+        $assert(mod_settings.CYCLE[1] == mod_in.CYCLE[1]);
+        $assert(mod_settings.FREQ_DIV[0] == mod_in.FREQ_DIV[0]);
+        $assert(mod_settings.FREQ_DIV[1] == mod_in.FREQ_DIV[1]);
+        $assert(mod_settings.REP[0] == mod_in.REP[0]);
+        $assert(mod_settings.REP[1] == mod_in.REP[1]);
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if pattern_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(pattern_settings.UPDATE == pattern_in.UPDATE);
+        $assert(pattern_settings.REQ_RD_BANK == pattern_in.REQ_RD_BANK);
+        $assert(pattern_settings.TRANSITION_MODE == pattern_in.TRANSITION_MODE);
+        $assert(pattern_settings.TRANSITION_VALUE == pattern_in.TRANSITION_VALUE);
+        $assert(pattern_settings.MODE == pattern_in.MODE);
+        $assert(pattern_settings.CYCLE[0] == pattern_in.CYCLE[0]);
+        $assert(pattern_settings.CYCLE[1] == pattern_in.CYCLE[1]);
+        $assert(pattern_settings.FREQ_DIV[0] == pattern_in.FREQ_DIV[0]);
+        $assert(pattern_settings.FREQ_DIV[1] == pattern_in.FREQ_DIV[1]);
+        $assert(pattern_settings.REP[0] == pattern_in.REP[0]);
+        $assert(pattern_settings.REP[1] == pattern_in.REP[1]);
+        $assert(pattern_settings.SOUND_SPEED[0] == pattern_in.SOUND_SPEED[0]);
+        $assert(pattern_settings.SOUND_SPEED[1] == pattern_in.SOUND_SPEED[1]);
+        $assert(pattern_settings.NUM_FOCI[0] == pattern_in.NUM_FOCI[0]);
+        $assert(pattern_settings.NUM_FOCI[1] == pattern_in.NUM_FOCI[1]);
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if silencer_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(silencer_settings.UPDATE == silencer_in.UPDATE);
+        $assert(silencer_settings.FLAG == silencer_in.FLAG);
+        $assert(silencer_settings.UPDATE_RATE_INTENSITY == silencer_in.UPDATE_RATE_INTENSITY);
+        $assert(silencer_settings.UPDATE_RATE_PHASE == silencer_in.UPDATE_RATE_PHASE);
+        $assert(silencer_settings.COMPLETION_STEPS_INTENSITY == silencer_in.COMPLETION_STEPS_INTENSITY);
+        $assert(silencer_settings.COMPLETION_STEPS_PHASE == silencer_in.COMPLETION_STEPS_PHASE);
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if debug_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(debug_settings.UPDATE == debug_in.UPDATE);
+        $assert(debug_settings.VALUE[0] == debug_in.VALUE[0]);
+        $assert(debug_settings.VALUE[1] == debug_in.VALUE[1]);
+        $assert(debug_settings.VALUE[2] == debug_in.VALUE[2]);
+        $assert(debug_settings.VALUE[3] == debug_in.VALUE[3]);
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if sync_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(sync_settings.UPDATE == sync_in.UPDATE);
+        $assert(sync_settings.SYNC_TIME == sync_in.SYNC_TIME);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::FPGA_STATE};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(
+            value
+                == {
+                    sync_resync_count, mod_transition_pending, pattern_transition_pending, mod_stopped, pattern_stopped,
+                    pattern_cycle == 16'd0, pattern_bank, mod_bank, thermo
+                },
+        );
+        clk.next(32);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2A00 | 16'h0001;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if mod_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        clk.next(32);
+        $assert(force_fan == 1'b1);
+        $assert(gpio_in[0] == 1'b0);
+        $assert(gpio_in[1] == 1'b1);
+        $assert(gpio_in[2] == 1'b0);
+        $assert(gpio_in[3] == 1'b1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h2A00);
+        expected_force_fan = 1'b1;
+        expected_gpio_in[0] = 1'b0;
+        expected_gpio_in[1] = 1'b1;
+        expected_gpio_in[2] = 1'b0;
+        expected_gpio_in[3] = 1'b1;
+        idle_check = 1'b1;
+        for i in 0..four {
+            if i != 0 {
+                clk.next(i);
+            }
+            clk.next(1);
+            glitch_value = 16'hFFFF;
+            glitch = 1'b1;
+            clk.next(1);
+            glitch = 1'b0;
+            clk.next(64);
+            clk.next(1);
+            glitch_value = 16'h0000;
+            glitch = 1'b1;
+            clk.next(1);
+            glitch = 1'b0;
+            clk.next(64);
+        }
+        idle_check = 1'b0;
+        $assert(idle_errors == 0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h2A00);
+        mod_in.UPDATE = 1'b1;
+        for i in 0..eight {
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+            wq_data[wq_n] = 16'h2A00 | 16'h0001;
+            wq_n = wq_n + 1;
+            for w in 0..wq_n {
+                bus.next(1);
+                mem_bus.BRAM_ADDR = wq_addr[w];
+                mem_bus.CS_N = 1'b0;
+                mem_bus.DATA_IN = wq_data[w];
+                bus.next(1);
+                mem_bus.WE_N = 1'b0;
+                bus.next(2);
+                mem_bus.WE_N = 1'b1;
+                bus.next(3);
+            }
+            wq_n = 0;
+            done = 1'b0;
+            for _p in 0..wait_limit {
+                clk.next(1);
+                if mod_settings.UPDATE {
+                    done = 1'b1;
+                    break;
+                }
+            }
+            $assert(done);
+            $assert(mod_settings.UPDATE == mod_in.UPDATE);
+            $assert(mod_settings.REQ_RD_BANK == mod_in.REQ_RD_BANK);
+            $assert(mod_settings.TRANSITION_MODE == mod_in.TRANSITION_MODE);
+            $assert(mod_settings.TRANSITION_VALUE == mod_in.TRANSITION_VALUE);
+            $assert(mod_settings.CYCLE[0] == mod_in.CYCLE[0]);
+            $assert(mod_settings.CYCLE[1] == mod_in.CYCLE[1]);
+            $assert(mod_settings.FREQ_DIV[0] == mod_in.FREQ_DIV[0]);
+            $assert(mod_settings.FREQ_DIV[1] == mod_in.FREQ_DIV[1]);
+            $assert(mod_settings.REP[0] == mod_in.REP[0]);
+            $assert(mod_settings.REP[1] == mod_in.REP[1]);
+            clk.next(1);
+            if i != 0 {
+                clk.next(i);
+            }
+            clk.next(1);
+            glitch_value = 16'h2A00 | 16'h0001;
+            glitch = 1'b1;
+            clk.next(1);
+            glitch = 1'b0;
+            idle_check = 1'b1;
+            clk.next(64);
+            idle_check = 1'b0;
+        }
+        $assert(idle_errors == 0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h2A00);
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2A00 | 16'h0002;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if dut_bus.ADDR == params::ADDR::PATTERN_REQ_RD_BANK {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        clk.next(3);
+        $assert(pattern_settings.UPDATE == 1'b0);
+        enable = 1'b0;
+        clk.next(2);
+        $assert(pattern_settings.UPDATE == 1'b0);
+        $assert(force_fan == 1'b0);
+        clk.next(8);
+        enable = 1'b1;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if pattern_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(pattern_settings.UPDATE == pattern_in.UPDATE);
+        $assert(pattern_settings.REQ_RD_BANK == pattern_in.REQ_RD_BANK);
+        $assert(pattern_settings.TRANSITION_MODE == pattern_in.TRANSITION_MODE);
+        $assert(pattern_settings.TRANSITION_VALUE == pattern_in.TRANSITION_VALUE);
+        $assert(pattern_settings.MODE == pattern_in.MODE);
+        $assert(pattern_settings.CYCLE[0] == pattern_in.CYCLE[0]);
+        $assert(pattern_settings.CYCLE[1] == pattern_in.CYCLE[1]);
+        $assert(pattern_settings.FREQ_DIV[0] == pattern_in.FREQ_DIV[0]);
+        $assert(pattern_settings.FREQ_DIV[1] == pattern_in.FREQ_DIV[1]);
+        $assert(pattern_settings.REP[0] == pattern_in.REP[0]);
+        $assert(pattern_settings.REP[1] == pattern_in.REP[1]);
+        $assert(pattern_settings.SOUND_SPEED[0] == pattern_in.SOUND_SPEED[0]);
+        $assert(pattern_settings.SOUND_SPEED[1] == pattern_in.SOUND_SPEED[1]);
+        $assert(pattern_settings.NUM_FOCI[0] == pattern_in.NUM_FOCI[0]);
+        $assert(pattern_settings.NUM_FOCI[1] == pattern_in.NUM_FOCI[1]);
+        clk.next(32);
+        $assert(force_fan == 1'b1);
+        $assert(gpio_in[0] == 1'b0);
+        $assert(gpio_in[1] == 1'b1);
+        $assert(gpio_in[2] == 1'b0);
+        $assert(gpio_in[3] == 1'b1);
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2A00 | 16'h0002;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if pattern_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        enable = 1'b0;
+        clk.next(2);
+        $assert(mod_settings.UPDATE == 1'b0);
+        $assert(pattern_settings.UPDATE == 1'b0);
+        $assert(silencer_settings.UPDATE == 1'b0);
+        $assert(debug_settings.UPDATE == 1'b0);
+        $assert(sync_settings.UPDATE == 1'b0);
+        $assert(force_fan == 1'b0);
+        $assert(gpio_in[1] == 1'b0);
+        $assert(gpio_in[3] == 1'b0);
+        clk.next(8);
+        enable = 1'b1;
+        clk.next(128);
+        $assert(force_fan == 1'b1);
+        $assert(gpio_in[0] == 1'b0);
+        $assert(gpio_in[1] == 1'b1);
+        $assert(gpio_in[2] == 1'b0);
+        $assert(gpio_in[3] == 1'b1);
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2A00 | 16'h0002;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            if pattern_settings.UPDATE {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        $assert(pattern_settings.UPDATE == pattern_in.UPDATE);
+        $assert(pattern_settings.REQ_RD_BANK == pattern_in.REQ_RD_BANK);
+        $assert(pattern_settings.TRANSITION_MODE == pattern_in.TRANSITION_MODE);
+        $assert(pattern_settings.TRANSITION_VALUE == pattern_in.TRANSITION_VALUE);
+        $assert(pattern_settings.MODE == pattern_in.MODE);
+        $assert(pattern_settings.CYCLE[0] == pattern_in.CYCLE[0]);
+        $assert(pattern_settings.CYCLE[1] == pattern_in.CYCLE[1]);
+        $assert(pattern_settings.FREQ_DIV[0] == pattern_in.FREQ_DIV[0]);
+        $assert(pattern_settings.FREQ_DIV[1] == pattern_in.FREQ_DIV[1]);
+        $assert(pattern_settings.REP[0] == pattern_in.REP[0]);
+        $assert(pattern_settings.REP[1] == pattern_in.REP[1]);
+        $assert(pattern_settings.SOUND_SPEED[0] == pattern_in.SOUND_SPEED[0]);
+        $assert(pattern_settings.SOUND_SPEED[1] == pattern_in.SOUND_SPEED[1]);
+        $assert(pattern_settings.NUM_FOCI[0] == pattern_in.NUM_FOCI[0]);
+        $assert(pattern_settings.NUM_FOCI[1] == pattern_in.NUM_FOCI[1]);
+        clk.next(32);
+        $assert(force_fan == 1'b1);
+        $assert(gpio_in[0] == 1'b0);
+        $assert(gpio_in[1] == 1'b1);
+        $assert(gpio_in[2] == 1'b0);
+        $assert(gpio_in[3] == 1'b1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h2A00);
+        mod_bank = 1'b0;
+        pattern_bank = 1'b0;
+        for c in 0..ncase {
+            row = cases[c];
+            kind = row[82:81];
+            req = row[80];
+            mode = row[79:72];
+            arg_a = row[71:56];
+            arg_b = row[55:40];
+            rep0 = row[39:24];
+            rep1 = row[23:8];
+            expect_reject = row[7];
+            inv = row[6:5];
+            post = row[4:3];
+            mod_bank = row[2];
+            pattern_bank = row[1];
+            mod_ext_active = row[0];
+            if kind == 2'd0 {
+                mod_prev = mod_settings;
+                updates_prev = mod_updates;
+                mod_in.UPDATE = 1'b0;
+                mod_in.REQ_RD_BANK = req;
+                mod_in.TRANSITION_MODE = mode;
+                mod_in.FREQ_DIV[0] = arg_a;
+                mod_in.FREQ_DIV[1] = arg_b;
+                mod_in.REP[0] = rep0;
+                mod_in.REP[1] = rep1;
+                flag_mask = 16'h0001;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REQ_RD_BANK};
+                wq_data[wq_n] = {15'd0, mod_in.REQ_RD_BANK};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_MODE};
+                wq_data[wq_n] = {8'd0, mod_in.TRANSITION_MODE};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_0};
+                wq_data[wq_n] = mod_in.TRANSITION_VALUE[15:0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_1};
+                wq_data[wq_n] = mod_in.TRANSITION_VALUE[31:16];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_2};
+                wq_data[wq_n] = mod_in.TRANSITION_VALUE[47:32];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_3};
+                wq_data[wq_n] = mod_in.TRANSITION_VALUE[63:48];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_CYCLE0};
+                wq_data[wq_n] = mod_in.CYCLE[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_FREQ_DIV0};
+                wq_data[wq_n] = mod_in.FREQ_DIV[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_CYCLE1};
+                wq_data[wq_n] = mod_in.CYCLE[1];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_FREQ_DIV1};
+                wq_data[wq_n] = mod_in.FREQ_DIV[1];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REP0};
+                wq_data[wq_n] = mod_in.REP[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REP1};
+                wq_data[wq_n] = mod_in.REP[1];
+                wq_n = wq_n + 1;
+            } else if kind == 2'd1 {
+                pattern_prev = pattern_settings;
+                updates_prev = pattern_updates;
+                pattern_in.UPDATE = 1'b0;
+                pattern_in.REQ_RD_BANK = req;
+                pattern_in.TRANSITION_MODE = mode;
+                pattern_in.FREQ_DIV[0] = arg_a;
+                pattern_in.FREQ_DIV[1] = arg_b;
+                pattern_in.REP[0] = rep0;
+                pattern_in.REP[1] = rep1;
+                flag_mask = 16'h0002;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MODE0};
+                wq_data[wq_n] = {15'd0, pattern_in.MODE[0]};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MODE1};
+                wq_data[wq_n] = {15'd0, pattern_in.MODE[1]};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REQ_RD_BANK};
+                wq_data[wq_n] = {15'd0, pattern_in.REQ_RD_BANK};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_MODE};
+                wq_data[wq_n] = {8'd0, pattern_in.TRANSITION_MODE};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_0};
+                wq_data[wq_n] = pattern_in.TRANSITION_VALUE[15:0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_1};
+                wq_data[wq_n] = pattern_in.TRANSITION_VALUE[31:16];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_2};
+                wq_data[wq_n] = pattern_in.TRANSITION_VALUE[47:32];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_3};
+                wq_data[wq_n] = pattern_in.TRANSITION_VALUE[63:48];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_CYCLE0};
+                wq_data[wq_n] = pattern_in.CYCLE[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_FREQ_DIV0};
+                wq_data[wq_n] = pattern_in.FREQ_DIV[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_CYCLE1};
+                wq_data[wq_n] = pattern_in.CYCLE[1];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_FREQ_DIV1};
+                wq_data[wq_n] = pattern_in.FREQ_DIV[1];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REP0};
+                wq_data[wq_n] = pattern_in.REP[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REP1};
+                wq_data[wq_n] = pattern_in.REP[1];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_SOUND_SPEED0};
+                wq_data[wq_n] = pattern_in.SOUND_SPEED[0];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_SOUND_SPEED1};
+                wq_data[wq_n] = pattern_in.SOUND_SPEED[1];
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_NUM_FOCI0};
+                wq_data[wq_n] = {8'd0, pattern_in.NUM_FOCI[0]};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_NUM_FOCI1};
+                wq_data[wq_n] = {8'd0, pattern_in.NUM_FOCI[1]};
+                wq_n = wq_n + 1;
+            } else {
+                silencer_prev = silencer_settings;
+                updates_prev = silencer_updates;
+                silencer_in.UPDATE = 1'b0;
+                silencer_in.FLAG = mode;
+                silencer_in.COMPLETION_STEPS_INTENSITY = arg_a;
+                silencer_in.COMPLETION_STEPS_PHASE = arg_b;
+                flag_mask = 16'h0004;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_FLAG};
+                wq_data[wq_n] = {8'd0, silencer_in.FLAG};
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_UPDATE_RATE_INTENSITY};
+                wq_data[wq_n] = silencer_in.UPDATE_RATE_INTENSITY;
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_UPDATE_RATE_PHASE};
+                wq_data[wq_n] = silencer_in.UPDATE_RATE_PHASE;
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_COMPLETION_STEPS_INTENSITY};
+                wq_data[wq_n] = silencer_in.COMPLETION_STEPS_INTENSITY;
+                wq_n = wq_n + 1;
+                wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_COMPLETION_STEPS_PHASE};
+                wq_data[wq_n] = silencer_in.COMPLETION_STEPS_PHASE;
+                wq_n = wq_n + 1;
+            }
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+            wq_data[wq_n] = 16'h2A00 | flag_mask;
+            wq_n = wq_n + 1;
+            for w in 0..wq_n {
+                bus.next(1);
+                mem_bus.BRAM_ADDR = wq_addr[w];
+                mem_bus.CS_N = 1'b0;
+                mem_bus.DATA_IN = wq_data[w];
+                bus.next(1);
+                mem_bus.WE_N = 1'b0;
+                bus.next(2);
+                mem_bus.WE_N = 1'b1;
+                bus.next(3);
+            }
+            wq_n = 0;
+            done = 1'b0;
+            for _p in 0..wait_limit {
+                clk.next(1);
+                bus.next(1);
+                mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+                mem_bus.CS_N = 1'b0;
+                bus.next(4);
+                value = mem_bus.DATA_OUT;
+                if (value & flag_mask) == 16'd0 {
+                    done = 1'b1;
+                    break;
+                }
+            }
+            $assert(done);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_SET_RESULT};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            rejected = (value & flag_mask) != 16'd0;
+            clk.next(8);
+            $assert(rejected == expect_reject);
+            if kind == 2'd0 {
+                if expect_reject {
+                    $assert(mod_settings.UPDATE == mod_prev.UPDATE);
+                    $assert(mod_settings.REQ_RD_BANK == mod_prev.REQ_RD_BANK);
+                    $assert(mod_settings.TRANSITION_MODE == mod_prev.TRANSITION_MODE);
+                    $assert(mod_settings.TRANSITION_VALUE == mod_prev.TRANSITION_VALUE);
+                    $assert(mod_settings.CYCLE[0] == mod_prev.CYCLE[0]);
+                    $assert(mod_settings.CYCLE[1] == mod_prev.CYCLE[1]);
+                    $assert(mod_settings.FREQ_DIV[0] == mod_prev.FREQ_DIV[0]);
+                    $assert(mod_settings.FREQ_DIV[1] == mod_prev.FREQ_DIV[1]);
+                    $assert(mod_settings.REP[0] == mod_prev.REP[0]);
+                    $assert(mod_settings.REP[1] == mod_prev.REP[1]);
+                    $assert(mod_updates == updates_prev);
+                } else {
+                    $assert(mod_settings.UPDATE == mod_in.UPDATE);
+                    $assert(mod_settings.REQ_RD_BANK == mod_in.REQ_RD_BANK);
+                    $assert(mod_settings.TRANSITION_MODE == mod_in.TRANSITION_MODE);
+                    $assert(mod_settings.TRANSITION_VALUE == mod_in.TRANSITION_VALUE);
+                    $assert(mod_settings.CYCLE[0] == mod_in.CYCLE[0]);
+                    $assert(mod_settings.CYCLE[1] == mod_in.CYCLE[1]);
+                    $assert(mod_settings.FREQ_DIV[0] == mod_in.FREQ_DIV[0]);
+                    $assert(mod_settings.FREQ_DIV[1] == mod_in.FREQ_DIV[1]);
+                    $assert(mod_settings.REP[0] == mod_in.REP[0]);
+                    $assert(mod_settings.REP[1] == mod_in.REP[1]);
+                    $assert(mod_updates == updates_prev + 1);
+                }
+            } else if kind == 2'd1 {
+                if expect_reject {
+                    $assert(pattern_settings.UPDATE == pattern_prev.UPDATE);
+                    $assert(pattern_settings.REQ_RD_BANK == pattern_prev.REQ_RD_BANK);
+                    $assert(pattern_settings.TRANSITION_MODE == pattern_prev.TRANSITION_MODE);
+                    $assert(pattern_settings.TRANSITION_VALUE == pattern_prev.TRANSITION_VALUE);
+                    $assert(pattern_settings.MODE == pattern_prev.MODE);
+                    $assert(pattern_settings.CYCLE[0] == pattern_prev.CYCLE[0]);
+                    $assert(pattern_settings.CYCLE[1] == pattern_prev.CYCLE[1]);
+                    $assert(pattern_settings.FREQ_DIV[0] == pattern_prev.FREQ_DIV[0]);
+                    $assert(pattern_settings.FREQ_DIV[1] == pattern_prev.FREQ_DIV[1]);
+                    $assert(pattern_settings.REP[0] == pattern_prev.REP[0]);
+                    $assert(pattern_settings.REP[1] == pattern_prev.REP[1]);
+                    $assert(pattern_settings.SOUND_SPEED[0] == pattern_prev.SOUND_SPEED[0]);
+                    $assert(pattern_settings.SOUND_SPEED[1] == pattern_prev.SOUND_SPEED[1]);
+                    $assert(pattern_settings.NUM_FOCI[0] == pattern_prev.NUM_FOCI[0]);
+                    $assert(pattern_settings.NUM_FOCI[1] == pattern_prev.NUM_FOCI[1]);
+                    $assert(pattern_updates == updates_prev);
+                } else {
+                    $assert(pattern_settings.UPDATE == pattern_in.UPDATE);
+                    $assert(pattern_settings.REQ_RD_BANK == pattern_in.REQ_RD_BANK);
+                    $assert(pattern_settings.TRANSITION_MODE == pattern_in.TRANSITION_MODE);
+                    $assert(pattern_settings.TRANSITION_VALUE == pattern_in.TRANSITION_VALUE);
+                    $assert(pattern_settings.MODE == pattern_in.MODE);
+                    $assert(pattern_settings.CYCLE[0] == pattern_in.CYCLE[0]);
+                    $assert(pattern_settings.CYCLE[1] == pattern_in.CYCLE[1]);
+                    $assert(pattern_settings.FREQ_DIV[0] == pattern_in.FREQ_DIV[0]);
+                    $assert(pattern_settings.FREQ_DIV[1] == pattern_in.FREQ_DIV[1]);
+                    $assert(pattern_settings.REP[0] == pattern_in.REP[0]);
+                    $assert(pattern_settings.REP[1] == pattern_in.REP[1]);
+                    $assert(pattern_settings.SOUND_SPEED[0] == pattern_in.SOUND_SPEED[0]);
+                    $assert(pattern_settings.SOUND_SPEED[1] == pattern_in.SOUND_SPEED[1]);
+                    $assert(pattern_settings.NUM_FOCI[0] == pattern_in.NUM_FOCI[0]);
+                    $assert(pattern_settings.NUM_FOCI[1] == pattern_in.NUM_FOCI[1]);
+                    $assert(pattern_updates == updates_prev + 1);
+                }
+            } else {
+                if expect_reject {
+                    $assert(silencer_settings.UPDATE == silencer_prev.UPDATE);
+                    $assert(silencer_settings.FLAG == silencer_prev.FLAG);
+                    $assert(silencer_settings.UPDATE_RATE_INTENSITY == silencer_prev.UPDATE_RATE_INTENSITY);
+                    $assert(silencer_settings.UPDATE_RATE_PHASE == silencer_prev.UPDATE_RATE_PHASE);
+                    $assert(silencer_settings.COMPLETION_STEPS_INTENSITY == silencer_prev.COMPLETION_STEPS_INTENSITY);
+                    $assert(silencer_settings.COMPLETION_STEPS_PHASE == silencer_prev.COMPLETION_STEPS_PHASE);
+                    $assert(silencer_updates == updates_prev);
+                } else {
+                    $assert(silencer_settings.UPDATE == silencer_in.UPDATE);
+                    $assert(silencer_settings.FLAG == silencer_in.FLAG);
+                    $assert(silencer_settings.UPDATE_RATE_INTENSITY == silencer_in.UPDATE_RATE_INTENSITY);
+                    $assert(silencer_settings.UPDATE_RATE_PHASE == silencer_in.UPDATE_RATE_PHASE);
+                    $assert(silencer_settings.COMPLETION_STEPS_INTENSITY == silencer_in.COMPLETION_STEPS_INTENSITY);
+                    $assert(silencer_settings.COMPLETION_STEPS_PHASE == silencer_in.COMPLETION_STEPS_PHASE);
+                    $assert(silencer_updates == updates_prev + 1);
+                }
+            }
+            if inv[1] {
+                bus.next(1);
+                mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_SET_RESULT};
+                mem_bus.CS_N = 1'b0;
+                bus.next(4);
+                value = mem_bus.DATA_OUT;
+                $assert(value[params::SetResultTransitionInvalidBit] == inv[0]);
+            }
+            if post == 2'd1 {
+                bus.next(1);
+                mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_SET_RESULT};
+                mem_bus.CS_N = 1'b0;
+                bus.next(4);
+                value = mem_bus.DATA_OUT;
+                $assert(value == 16'h0004);
+                enable = 1'b0;
+                clk.next(10);
+                enable = 1'b1;
+                clk.next(128);
+            } else if post == 2'd2 {
+                bus.next(1);
+                mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_SET_RESULT};
+                mem_bus.CS_N = 1'b0;
+                bus.next(4);
+                value = mem_bus.DATA_OUT;
+                $assert(value == 16'h0000);
+            }
+        }
+        mod_in.REQ_RD_BANK = 1'b1;
+        mod_in.TRANSITION_MODE = 8'hFF;
+        mod_in.REP[1] = 16'h0000;
+        pattern_in.REQ_RD_BANK = 1'b1;
+        pattern_in.TRANSITION_MODE = 8'hFF;
+        pattern_in.REP[1] = 16'hFFFF;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REQ_RD_BANK};
+        wq_data[wq_n] = {15'd0, mod_in.REQ_RD_BANK};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_MODE};
+        wq_data[wq_n] = {8'd0, mod_in.TRANSITION_MODE};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_0};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_1};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_2};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_TRANSITION_VALUE_3};
+        wq_data[wq_n] = mod_in.TRANSITION_VALUE[63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_CYCLE0};
+        wq_data[wq_n] = mod_in.CYCLE[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_FREQ_DIV0};
+        wq_data[wq_n] = mod_in.FREQ_DIV[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_CYCLE1};
+        wq_data[wq_n] = mod_in.CYCLE[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_FREQ_DIV1};
+        wq_data[wq_n] = mod_in.FREQ_DIV[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REP0};
+        wq_data[wq_n] = mod_in.REP[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_REP1};
+        wq_data[wq_n] = mod_in.REP[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MODE0};
+        wq_data[wq_n] = {15'd0, pattern_in.MODE[0]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MODE1};
+        wq_data[wq_n] = {15'd0, pattern_in.MODE[1]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REQ_RD_BANK};
+        wq_data[wq_n] = {15'd0, pattern_in.REQ_RD_BANK};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_MODE};
+        wq_data[wq_n] = {8'd0, pattern_in.TRANSITION_MODE};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_0};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[15:0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_1};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[31:16];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_2};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[47:32];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_TRANSITION_VALUE_3};
+        wq_data[wq_n] = pattern_in.TRANSITION_VALUE[63:48];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_CYCLE0};
+        wq_data[wq_n] = pattern_in.CYCLE[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_FREQ_DIV0};
+        wq_data[wq_n] = pattern_in.FREQ_DIV[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_CYCLE1};
+        wq_data[wq_n] = pattern_in.CYCLE[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_FREQ_DIV1};
+        wq_data[wq_n] = pattern_in.FREQ_DIV[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REP0};
+        wq_data[wq_n] = pattern_in.REP[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_REP1};
+        wq_data[wq_n] = pattern_in.REP[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_SOUND_SPEED0};
+        wq_data[wq_n] = pattern_in.SOUND_SPEED[0];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_SOUND_SPEED1};
+        wq_data[wq_n] = pattern_in.SOUND_SPEED[1];
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_NUM_FOCI0};
+        wq_data[wq_n] = {8'd0, pattern_in.NUM_FOCI[0]};
+        wq_n = wq_n + 1;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_NUM_FOCI1};
+        wq_data[wq_n] = {8'd0, pattern_in.NUM_FOCI[1]};
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2A00 | 16'h0003;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        done = 1'b0;
+        for _p in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            if (value & 16'h0003) == 16'd0 {
+                done = 1'b1;
+                break;
+            }
+        }
+        $assert(done);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::SILENCER_SET_RESULT};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h8001);
+        $assert(pattern_settings.UPDATE == pattern_in.UPDATE);
+        $assert(pattern_settings.REQ_RD_BANK == pattern_in.REQ_RD_BANK);
+        $assert(pattern_settings.TRANSITION_MODE == pattern_in.TRANSITION_MODE);
+        $assert(pattern_settings.TRANSITION_VALUE == pattern_in.TRANSITION_VALUE);
+        $assert(pattern_settings.MODE == pattern_in.MODE);
+        $assert(pattern_settings.CYCLE[0] == pattern_in.CYCLE[0]);
+        $assert(pattern_settings.CYCLE[1] == pattern_in.CYCLE[1]);
+        $assert(pattern_settings.FREQ_DIV[0] == pattern_in.FREQ_DIV[0]);
+        $assert(pattern_settings.FREQ_DIV[1] == pattern_in.FREQ_DIV[1]);
+        $assert(pattern_settings.REP[0] == pattern_in.REP[0]);
+        $assert(pattern_settings.REP[1] == pattern_in.REP[1]);
+        $assert(pattern_settings.SOUND_SPEED[0] == pattern_in.SOUND_SPEED[0]);
+        $assert(pattern_settings.SOUND_SPEED[1] == pattern_in.SOUND_SPEED[1]);
+        $assert(pattern_settings.NUM_FOCI[0] == pattern_in.NUM_FOCI[0]);
+        $assert(pattern_settings.NUM_FOCI[1] == pattern_in.NUM_FOCI[1]);
+        clk.next(8);
+        $assert(idle_errors == 0);
+        $assert(we_while_disabled == 0);
+        $finish();
+    }
+}
+
+#[test(test_cpu_readback)]
+module test_cpu_readback {
+    const WQ: u32 = 16;
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var value: logic<16>;
+    var wq_addr: logic<16> [WQ];
+    var wq_data: logic<16> [WQ];
+    var wq_n: u32;
+    var wait_limit: u32;
+    var done: logic;
+    var thermo: logic;
+    var pattern_bank: logic;
+    var mod_bank: logic;
+    var pattern_ext_active: logic;
+    var mod_ext_active: logic;
+    var pattern_cycle: logic<16>;
+    var pattern_stopped: logic;
+    var mod_stopped: logic;
+    var pattern_transition_pending: logic;
+    var mod_transition_pending: logic;
+    var sync_resync_count: logic<8>;
+    var gpio_in: logic [4];
+    var mod_settings: settings::mod_settings_t;
+    var pattern_settings: settings::pattern_settings_t;
+    var silencer_settings: settings::silencer_settings_t;
+    var sync_settings: settings::sync_settings_t;
+    var debug_settings: settings::debug_settings_t;
+    var force_fan: logic;
+    var failsafe: logic;
+    var enable: logic;
+    var function_bits: logic<8>;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst mem: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    inst dut: controller (
+        CLK: clk,
+        ENABLE: enable,
+        THERMO: thermo,
+        PATTERN_BANK: pattern_bank,
+        MOD_BANK: mod_bank,
+        PATTERN_EXT_ACTIVE: pattern_ext_active,
+        MOD_EXT_ACTIVE: mod_ext_active,
+        PATTERN_CYCLE: pattern_cycle,
+        PATTERN_STOPPED: pattern_stopped,
+        MOD_STOPPED: mod_stopped,
+        PATTERN_TRANSITION_PENDING: pattern_transition_pending,
+        MOD_TRANSITION_PENDING: mod_transition_pending,
+        SYNC_RESYNC_COUNT: sync_resync_count,
+        cnt_bus: cnt_bus,
+        MOD_SETTINGS: mod_settings,
+        PATTERN_SETTINGS: pattern_settings,
+        SILENCER_SETTINGS: silencer_settings,
+        SYNC_SETTINGS: sync_settings,
+        DEBUG_SETTINGS: debug_settings,
+        FORCE_FAN: force_fan,
+        FAILSAFE: failsafe,
+        GPIO_IN: gpio_in,
+    );
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        wq_n = 0;
+        wait_limit = 4096;
+        enable = 1'b0;
+        thermo = 1'b1;
+        mod_bank = 1'b0;
+        pattern_bank = 1'b1;
+        pattern_cycle = 16'd0;
+        pattern_stopped = 1'b0;
+        mod_stopped = 1'b1;
+        pattern_transition_pending = 1'b0;
+        mod_transition_pending = 1'b1;
+        sync_resync_count = 8'd3;
+        pattern_ext_active = 1'b0;
+        mod_ext_active = 1'b0;
+        function_bits = 8'd0;
+        function_bits[params::FuncFlashOtaBit] = 1'b1;
+        function_bits[params::FuncStrictSilencerGuardBit] = 1'b1;
+        function_bits[params::FuncCpuWatchdogBit] = 1'b1;
+        function_bits[params::FuncSyncPhaseLockBit] = 1'b1;
+
+        clk.start(40000000);
+        clk.next(11);
+        enable = 1'b1;
+        clk.next(64);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::VERSION_NUM_MAJOR};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == {8'h00, params::VersionNumMajor});
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::FUNCTION_BITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == {8'h00, function_bits});
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::VERSION_NUM_MINOR};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == {8'h00, params::VersionNumMinor});
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::VERSION_NUM_PATCH};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == {8'h00, params::VersionNumPatch});
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::FPGA_STATE};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(
+            value
+                == {
+                    sync_resync_count, mod_transition_pending, pattern_transition_pending, mod_stopped, pattern_stopped,
+                    pattern_cycle == 16'd0, pattern_bank, mod_bank, thermo
+                },
+        );
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2500;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        clk.next(32);
+        $assert(force_fan == 1'b1);
+        $assert(gpio_in[0] == 1'b1);
+        $assert(gpio_in[1] == 1'b0);
+        $assert(gpio_in[2] == 1'b1);
+        $assert(gpio_in[3] == 1'b0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h2500);
+        $assert(failsafe == 1'b0);
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2500 | 16'h1000;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        clk.next(32);
+        $assert(failsafe == 1'b1);
+        $assert(force_fan == 1'b1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::FPGA_STATE};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(
+            value
+                == {
+                    sync_resync_count, mod_transition_pending, pattern_transition_pending, mod_stopped, pattern_stopped,
+                    pattern_cycle == 16'd0, pattern_bank, mod_bank, thermo
+                },
+        );
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == (16'h2500 | 16'h1000));
+        wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::CTL_FLAG};
+        wq_data[wq_n] = 16'h2500;
+        wq_n = wq_n + 1;
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+        clk.next(32);
+        $assert(failsafe == 1'b0);
+        $finish();
+    }
+}

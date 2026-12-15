@@ -1,0 +1,36 @@
+module addsub #(
+    param WIDTH: u32 = 16,
+) (
+    CLK: input clock,
+    A: input logic<WIDTH>,
+    B: input logic<WIDTH>,
+    ADD: input logic,
+    S: output logic<WIDTH>,
+) {
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst ADDSUB_MACRO_inst: ADDSUB_MACRO_model #(
+        WIDTH: WIDTH,
+    ) (
+        CLK,
+        A,
+        B,
+        ADD_SUB: ADD,
+        RESULT: S,
+    );
+    #[else]
+    inst ADDSUB_MACRO_inst: $sv::ADDSUB_MACRO #(
+        DEVICE: "7SERIES",
+        LATENCY: 2,
+        WIDTH: WIDTH,
+    ) (
+        CARRYOUT: _,
+        RESULT: S,
+        A,
+        ADD_SUB: ADD,
+        B,
+        CARRYIN: 1'b0,
+        CE: 1'b1,
+        CLK,
+        RST: 1'b0,
+    );
+}

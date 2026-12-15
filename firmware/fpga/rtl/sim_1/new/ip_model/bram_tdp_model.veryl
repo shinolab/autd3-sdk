@@ -1,0 +1,102 @@
+module bram_tdp_model #(
+    param ADDR_A: u32 = 8,
+    param WIDTH_B: u32 = 16,
+    param ADDR_B: u32 = 8,
+    param REG_A: bit = 0,
+    param INIT: logic<16> = 0,
+    param MEM_FILE: string = "",
+) (
+    clka: input 'a clock,
+    ena: input 'a logic,
+    wea: input 'a logic,
+    addra: input 'a logic<ADDR_A>,
+    dina: input 'a logic<16>,
+    douta: output 'a logic<16>,
+    clkb: input 'b clock,
+    enb: input 'b logic,
+    web: input 'b logic,
+    addrb: input 'b logic<ADDR_B>,
+    dinb: input 'b logic<WIDTH_B>,
+    doutb: output 'b logic<WIDTH_B>,
+) {
+    const DEPTH_A: u32 = 1 << ADDR_A;
+    const R: u32 = if WIDTH_B >: 16 ? WIDTH_B / 16 : 1;
+
+    #[allow(initial_assign)]
+    #[allow(multiple_assign)]
+    var mem: 'a logic<16> [DEPTH_A];
+    #[allow(initial_assign)]
+    var depth: u32;
+
+    #[allow(initial_assign)]
+    var ra: 'a logic<16>;
+    #[allow(initial_assign)]
+    var qa: 'a logic<16>;
+    #[allow(initial_assign)]
+    var rb: 'b logic<WIDTH_B>;
+    #[allow(initial_assign)]
+    var qb: 'b logic<WIDTH_B>;
+
+    initial {
+        ra = '0;
+        qa = '0;
+        rb = '0;
+        qb = '0;
+        depth = DEPTH_A;
+        for i in 0..depth {
+            mem[i] = INIT;
+        }
+        if MEM_FILE != "" {
+            $readmemh(MEM_FILE, mem);
+        }
+    }
+
+    assign douta = if REG_A ? qa : ra;
+    assign doutb = qb;
+
+    always_ff (clka) {
+        if ena {
+            if wea {
+                mem[addra] = dina;
+                ra = dina;
+            } else {
+                ra = mem[addra];
+            }
+            qa = ra;
+        }
+    }
+
+    unsafe (cdc) {
+        if WIDTH_B == 8 :g_byte {
+            always_ff (clkb) {
+                if enb {
+                    if web {
+                        if addrb[0] {
+                            mem[addrb[ADDR_B - 1:1]][15:8] = dinb;
+                        } else {
+                            mem[addrb[ADDR_B - 1:1]][7:0] = dinb;
+                        }
+                        rb = dinb;
+                    } else {
+                        rb = if addrb[0] ? mem[addrb[ADDR_B - 1:1]][15:8] : mem[addrb[ADDR_B - 1:1]][7:0];
+                    }
+                    qb = rb;
+                }
+            }
+        } else :g_word {
+            always_ff (clkb) {
+                if enb {
+                    for k in 0..R {
+                        if web {
+                            mem[addrb * R + k] = dinb[k step 16];
+                            rb[k step 16] = dinb[k step 16];
+                        } else {
+                            rb[k step 16] = mem[addrb * R + k];
+                        }
+                    }
+                    qb = rb;
+                }
+            }
+        }
+    }
+}

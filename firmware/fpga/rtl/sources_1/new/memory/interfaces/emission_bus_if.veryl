@@ -1,0 +1,44 @@
+interface emission_bus_if {
+    var ADDR: logic<16>;
+    var VALUE: logic<64>;
+    var BANK: logic;
+    var RD_EN: logic;
+
+    var RAW_IDX: logic<10>;
+    var RAW_ADDR: logic<8>;
+    var FOCUS_IDX: logic<16>;
+
+    var RAW_RD_EN: logic;
+    var FOCUS_RD_EN: logic;
+
+    modport in_port {
+        ADDR: input,
+        VALUE: output,
+        BANK: input,
+        RD_EN: input,
+    }
+
+    modport emission_port {
+        ADDR: output,
+        BANK: output,
+        RD_EN: output,
+        RAW_IDX: input,
+        RAW_ADDR: input,
+        FOCUS_IDX: input,
+        RAW_RD_EN: input,
+        FOCUS_RD_EN: input,
+    }
+
+    modport out_raw_port {
+        RAW_IDX: output,
+        RAW_ADDR: output,
+        VALUE: input,
+        RAW_RD_EN: output,
+    }
+
+    modport out_focus_port {
+        FOCUS_IDX: output,
+        VALUE: input,
+        FOCUS_RD_EN: output,
+    }
+}

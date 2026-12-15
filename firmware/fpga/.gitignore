@@ -1,6 +1,8 @@
 *
 !.gitignore
 !README.md
+!Veryl.toml
+!Veryl.lock
 !/rtl/
 !/rtl/**/*
 !/scripts/

@@ -1,0 +1,16 @@
+[project]
+name = "autd3_fpga"
+version = "0.15.0"
+
+[build]
+clock_type = "posedge"
+reset_type = "async_low"
+target = {type = "source"}
+sourcemap_target = {type = "none"}
+omit_project_prefix = true
+
+[test]
+defines = ["AUTD3_NATIVE_SIM"]
+
+[format]
+vertical_align = false

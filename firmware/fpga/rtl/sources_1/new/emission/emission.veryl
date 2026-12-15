@@ -1,0 +1,1122 @@
+module emission #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    SYS_TIME: input logic<57>,
+    UPDATE: input logic,
+    PATTERN_SETTINGS: input settings::pattern_settings_t,
+    EMISSION_BUS: modport emission_bus_if::emission_port,
+    EMISSION_BUS_FOCUS: modport emission_bus_if::out_focus_port,
+    EMISSION_BUS_RAW: modport emission_bus_if::out_raw_port,
+    OUTPUT_MASK_BUS: modport output_mask_bus_if::out_port,
+    INTENSITY: output logic<8>,
+    PHASE: output logic<8>,
+    DOUT_VALID: output logic,
+    GPIO_IN: input logic [4],
+    STOP: output logic,
+    TRANSITION_PENDING: output logic,
+    EXT_ACTIVE: output logic,
+    DEBUG_IDX: output logic<16>,
+    DEBUG_BANK: output logic,
+    DEBUG_CYCLE: output logic<16>,
+) {
+    #[allow(initial_assign)]
+    var mode: logic;
+    #[allow(initial_assign)]
+    var start: logic;
+    #[allow(initial_assign)]
+    var bank: logic;
+    #[allow(initial_assign)]
+    var idx: logic<16>;
+    #[allow(initial_assign)]
+    var cycle: logic<16>;
+    #[allow(initial_assign)]
+    var sound_speed: logic<16>;
+    #[allow(initial_assign)]
+    var num_foci: logic<8>;
+
+    initial {
+        mode = params::EMISSION_TYPE::RAW;
+        start = 1'b0;
+        bank = 0;
+        idx = 0;
+        cycle = 0;
+        sound_speed = 0;
+        num_foci = 8'd1;
+    }
+
+    var rd_en: logic;
+
+    assign rd_en = if mode ? EMISSION_BUS.RAW_RD_EN : EMISSION_BUS.FOCUS_RD_EN;
+    assign EMISSION_BUS.ADDR = if mode ? {EMISSION_BUS.RAW_IDX, EMISSION_BUS.RAW_ADDR[7:2]} : EMISSION_BUS.FOCUS_IDX;
+    assign EMISSION_BUS.BANK = bank;
+    assign EMISSION_BUS.RD_EN = rd_en;
+    assign OUTPUT_MASK_BUS.RD_EN = rd_en;
+
+    var update_settings: logic;
+    var intensity_raw: logic<8>;
+    var phase_raw: logic<8>;
+    var intensity_focus: logic<8>;
+    var phase_focus: logic<8>;
+    var dout_valid_raw: logic;
+    var dout_valid_focus: logic;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var dout_valid: logic;
+    var timer_idx: logic<16> [params::NumBanks];
+    var swapchain_idx: logic<16> [params::NumBanks];
+    var swapchain_bank: logic;
+    var swapchain_stop: logic;
+
+    assign intensity = if mode == params::EMISSION_TYPE::RAW ? intensity_raw : intensity_focus;
+    assign phase = if mode == params::EMISSION_TYPE::RAW ? phase_raw : phase_focus;
+    assign dout_valid = if mode == params::EMISSION_TYPE::RAW ? dout_valid_raw : dout_valid_focus;
+
+    assign DEBUG_IDX = idx;
+    assign DEBUG_BANK = bank;
+    assign DEBUG_CYCLE = cycle;
+
+    inst swapchain_timer_0: swapchain_timer (
+        CLK,
+        UPDATE_SETTINGS_IN: PATTERN_SETTINGS.UPDATE,
+        SYS_TIME,
+        CYCLE: PATTERN_SETTINGS.CYCLE,
+        FREQ_DIV: PATTERN_SETTINGS.FREQ_DIV,
+        IDX: timer_idx,
+        UPDATE_SETTINGS_OUT: update_settings,
+    );
+
+    inst swapchain_0: swapchain (
+        CLK,
+        SYS_TIME,
+        UPDATE_SETTINGS: update_settings,
+        REQ_RD_BANK: PATTERN_SETTINGS.REQ_RD_BANK,
+        TRANSITION_MODE: PATTERN_SETTINGS.TRANSITION_MODE,
+        TRANSITION_VALUE: PATTERN_SETTINGS.TRANSITION_VALUE,
+        CYCLE: PATTERN_SETTINGS.CYCLE,
+        REP: PATTERN_SETTINGS.REP,
+        SYNC_IDX: timer_idx,
+        GPIO_IN,
+        STOP: swapchain_stop,
+        TRANSITION_PENDING,
+        EXT_ACTIVE,
+        BANK: swapchain_bank,
+        IDX: swapchain_idx,
+    );
+
+    assign STOP = swapchain_stop;
+
+    inst emission_raw_0: emission_raw #(
+        DEPTH: DEPTH,
+    ) (
+        CLK,
+        START: start,
+        IDX: idx,
+        EMISSION_BUS: EMISSION_BUS_RAW,
+        INTENSITY: intensity_raw,
+        PHASE: phase_raw,
+        DOUT_VALID: dout_valid_raw,
+    );
+
+    inst emission_focus_0: emission_focus #(
+        DEPTH: DEPTH,
+    ) (
+        CLK,
+        START: start,
+        IDX: idx,
+        ATAN_EN: mode == params::EMISSION_TYPE::FOCI,
+        EMISSION_BUS: EMISSION_BUS_FOCUS,
+        SOUND_SPEED: sound_speed,
+        NUM_FOCI: num_foci,
+        INTENSITY: intensity_focus,
+        PHASE: phase_focus,
+        DOUT_VALID: dout_valid_focus,
+    );
+
+    always_ff (CLK) {
+        if UPDATE {
+            if swapchain_stop == 1'b0 {
+                bank = swapchain_bank;
+                idx = swapchain_idx[swapchain_bank];
+                mode = PATTERN_SETTINGS.MODE[swapchain_bank];
+                sound_speed = PATTERN_SETTINGS.SOUND_SPEED[swapchain_bank];
+                cycle = PATTERN_SETTINGS.CYCLE[swapchain_bank];
+                num_foci = PATTERN_SETTINGS.NUM_FOCI[swapchain_bank];
+            }
+            start = 1'b1;
+        } else {
+            start = 1'b0;
+        }
+    }
+
+    inst output_mask_0: output_mask #(
+        DEPTH: DEPTH,
+    ) (
+        CLK,
+        MASK_VALUE: OUTPUT_MASK_BUS.VALUE,
+        DIN_VALID: dout_valid,
+        INTENSITY_IN: intensity,
+        INTENSITY_OUT: INTENSITY,
+        PHASE_IN: phase,
+        PHASE_OUT: PHASE,
+        DOUT_VALID,
+    );
+}
+
+#[test(test_emission_foci)]
+module test_emission_foci {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 16;
+    const NF: u32 = 8;
+
+    inst clk: $tb::clock_gen;
+
+    var rnd: $tb::random::<u32>;
+
+    inst emission_bus: emission_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+
+    var pattern_settings: settings::pattern_settings_t;
+    var gpio_in: logic [4];
+    var update: logic;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var dout_valid: logic;
+    var debug_idx: logic<16>;
+    var debug_bank: logic;
+
+    var em_mem: logic<16> [2, 4096];
+    var em_r1: logic<64> [2];
+    var em_r2: logic<64> [2];
+    var om_mem: logic<256>;
+    var om_r1: logic<256>;
+    var om_r2: logic<256>;
+
+    var cycle_buf: u32 [2];
+    var freq_div_buf: u32 [2];
+    var focus_x: signed logic<18> [2, 16 * NF];
+    var focus_y: signed logic<18> [2, 16 * NF];
+    var focus_z: signed logic<18> [2, 16 * NF];
+    var intensity_buf: logic<8> [2, 16 * NF];
+
+    #[allow(initial_assign)]
+    var sin_table: logic<8> [256];
+    #[allow(initial_assign)]
+    var atan_table: logic<8> [16384];
+
+    var size_v: u32;
+    var depth_v: u32;
+    var nf_v: u32;
+    var frames: u32;
+    var bank: u32;
+    var waited: u32;
+    var idx_buf: u32;
+    var tid: u32;
+    var ix: i32;
+    var iy: i32;
+    var x: i64;
+    var y: i64;
+    var z: i64;
+    var r: u64;
+    var lambda: u64;
+    var p: logic<8>;
+    var pc: logic<8>;
+    var sin_sum: logic<11>;
+    var cos_sum: logic<11>;
+    var expect_p: logic<8>;
+
+    inst time_cnt: time_cnt_generator (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        SKIP_ONE_ASSERT: 1'b0,
+        TIME_CNT: _,
+        UPDATE: update,
+    );
+
+    inst dut: emission #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        UPDATE: update,
+        PATTERN_SETTINGS: pattern_settings,
+        EMISSION_BUS: emission_bus,
+        EMISSION_BUS_FOCUS: emission_bus,
+        EMISSION_BUS_RAW: emission_bus,
+        OUTPUT_MASK_BUS: output_mask_bus,
+        INTENSITY: intensity,
+        PHASE: phase,
+        DOUT_VALID: dout_valid,
+        GPIO_IN: gpio_in,
+        STOP: _,
+        TRANSITION_PENDING: _,
+        EXT_ACTIVE: _,
+        DEBUG_IDX: debug_idx,
+        DEBUG_BANK: debug_bank,
+        DEBUG_CYCLE: _,
+    );
+
+    assign emission_bus.VALUE = em_r2[emission_bus.BANK];
+    assign output_mask_bus.VALUE = om_r2;
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+        for b in 0..2 {
+            if emission_bus.RD_EN && emission_bus.BANK == b {
+                em_r1[b] = {
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd3}], em_mem[b][{emission_bus.ADDR[9:0], 2'd2}],
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd1}], em_mem[b][{emission_bus.ADDR[9:0], 2'd0}]
+                };
+                em_r2[b] = em_r1[b];
+            }
+        }
+        if output_mask_bus.RD_EN {
+            om_r1 = om_mem;
+            om_r2 = om_r1;
+        }
+    }
+
+    function isqrt (
+        v: input u64,
+    ) -> u64 {
+        var res: u64;
+        var cand: u64;
+        res = 0;
+        for i in rev 0..21 {
+            cand = res;
+            cand[i] = 1'b1;
+            if cand * cand <= v {
+                res = cand;
+            }
+        }
+        return res;
+    }
+
+    initial {
+        $readmemh("rtl/sim_1/new/emission/sin.txt", sin_table);
+        $readmemh("rtl/sim_1/new/emission/atan.txt", atan_table);
+
+        sys_time = 57'd1;
+        depth_v = DEPTH;
+        size_v = SIZE;
+        nf_v = NF;
+        cycle_buf[0] = SIZE;
+        cycle_buf[1] = SIZE / 4;
+        freq_div_buf[0] = 1;
+        freq_div_buf[1] = 3;
+        gpio_in[0] = 1'b0;
+        gpio_in[1] = 1'b0;
+        gpio_in[2] = 1'b0;
+        gpio_in[3] = 1'b0;
+        om_mem = '1;
+
+        pattern_settings.UPDATE = 1'b0;
+        pattern_settings.REQ_RD_BANK = 1'b0;
+        pattern_settings.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        pattern_settings.TRANSITION_VALUE = '0;
+        pattern_settings.MODE[0] = params::EMISSION_TYPE::FOCI;
+        pattern_settings.MODE[1] = params::EMISSION_TYPE::FOCI;
+        pattern_settings.SOUND_SPEED[0] = 16'd21760;
+        pattern_settings.SOUND_SPEED[1] = 16'd21760;
+        pattern_settings.CYCLE[0] = '0;
+        pattern_settings.FREQ_DIV[0] = '1;
+        pattern_settings.CYCLE[1] = '0;
+        pattern_settings.FREQ_DIV[1] = '1;
+        pattern_settings.REP[0] = '0;
+        pattern_settings.REP[1] = '0;
+        pattern_settings.NUM_FOCI[0] = NF as 8;
+        pattern_settings.NUM_FOCI[1] = NF as 8;
+
+        clk.next(10);
+
+        for b in 0..2 {
+            for i in 0..size_v * nf_v {
+                focus_x[b][i] = ((rnd.get_range(0, 255235) as i32) - 124164) as 18;
+                focus_y[b][i] = ((rnd.get_range(0, 256860) as i32) - 125789) as 18;
+                focus_z[b][i] = ((rnd.get_range(0, 262143) as i32) - 131072) as 18;
+                intensity_buf[b][i] = rnd.get_range(0, 255) as 8;
+                if i <: cycle_buf[b] * nf_v {
+                    em_mem[b][4 * i] = focus_x[b][i][15:0];
+                    em_mem[b][4 * i + 1] = {focus_y[b][i][13:0], focus_x[b][i][17:16]};
+                    em_mem[b][4 * i + 2] = {focus_z[b][i][11:0], focus_y[b][i][17:14]};
+                    em_mem[b][4 * i + 3] = {2'd0, intensity_buf[b][i], focus_z[b][i][17:12]};
+                }
+            }
+        }
+
+        for seg in 0..2 {
+            bank = seg;
+            clk.next(1);
+            pattern_settings.UPDATE = 1'b1;
+            pattern_settings.REQ_RD_BANK = bank as 1;
+            if bank == 0 {
+                pattern_settings.REP[0] = 16'hFFFF;
+                pattern_settings.CYCLE[0] = (cycle_buf[0] - 1) as 16;
+                pattern_settings.FREQ_DIV[0] = freq_div_buf[0] as 16;
+            } else {
+                pattern_settings.REP[1] = 16'd0;
+                pattern_settings.CYCLE[1] = (cycle_buf[1] - 1) as 16;
+                pattern_settings.FREQ_DIV[1] = freq_div_buf[1] as 16;
+            }
+            clk.next(1);
+            pattern_settings.UPDATE = 1'b0;
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if debug_bank == bank as 1 {
+                    break;
+                }
+            }
+            $assert(debug_bank == bank as 1);
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if !dout_valid {
+                    break;
+                }
+            }
+
+            frames = cycle_buf[bank] * freq_div_buf[bank];
+            for _f in 0..frames {
+                waited = 0;
+                for _c in 0..100000 {
+                    clk.next(1);
+                    if dout_valid {
+                        break;
+                    }
+                    waited = waited + 1;
+                }
+                $assert(waited <: 100000);
+                idx_buf = debug_idx;
+                tid = 0;
+                for id in 0..depth_v + 3 {
+                    ix = (id % 18) as i32;
+                    iy = (id / 18) as i32;
+                    if tid <: depth_v && !(iy == 1 && (ix == 1 || ix == 2 || ix == 16)) {
+                        sin_sum = 0;
+                        cos_sum = 0;
+                        for k in 0..nf_v {
+                            x = focus_x[bank][idx_buf * nf_v + k] - (4064 * ix + 5) / 10;
+                            y = focus_y[bank][idx_buf * nf_v + k] - (4064 * iy + 5) / 10;
+                            z = focus_z[bank][idx_buf * nf_v + k];
+                            r = isqrt((x * x + y * y + z * z) as u64);
+                            lambda = r * 16384 / 21760;
+                            p = lambda[7:0];
+                            if k != 0 {
+                                p = p + intensity_buf[bank][idx_buf * nf_v + k];
+                            }
+                            pc = p + 8'd64;
+                            sin_sum = sin_sum + sin_table[p];
+                            cos_sum = cos_sum + sin_table[pc];
+                        }
+                        sin_sum = sin_sum / nf_v;
+                        cos_sum = cos_sum / nf_v;
+                        expect_p = atan_table[{sin_sum[7:1], cos_sum[7:1]}];
+                        $assert(intensity == intensity_buf[bank][idx_buf * nf_v]);
+                        $assert(phase == expect_p);
+                        clk.next(1);
+                        tid = tid + 1;
+                    }
+                }
+                $assert(tid == depth_v);
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_emission_focus)]
+module test_emission_focus {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 16;
+    const NF: u32 = 1;
+
+    inst clk: $tb::clock_gen;
+
+    var rnd: $tb::random::<u32>;
+
+    inst emission_bus: emission_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+
+    var pattern_settings: settings::pattern_settings_t;
+    var gpio_in: logic [4];
+    var update: logic;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var dout_valid: logic;
+    var debug_idx: logic<16>;
+    var debug_bank: logic;
+
+    var em_mem: logic<16> [2, 4096];
+    var em_r1: logic<64> [2];
+    var em_r2: logic<64> [2];
+    var om_mem: logic<256>;
+    var om_r1: logic<256>;
+    var om_r2: logic<256>;
+
+    var cycle_buf: u32 [2];
+    var freq_div_buf: u32 [2];
+    var focus_x: signed logic<18> [2, 16 * NF];
+    var focus_y: signed logic<18> [2, 16 * NF];
+    var focus_z: signed logic<18> [2, 16 * NF];
+    var intensity_buf: logic<8> [2, 16 * NF];
+
+    #[allow(initial_assign)]
+    var sin_table: logic<8> [256];
+    #[allow(initial_assign)]
+    var atan_table: logic<8> [16384];
+
+    var size_v: u32;
+    var depth_v: u32;
+    var nf_v: u32;
+    var frames: u32;
+    var bank: u32;
+    var waited: u32;
+    var idx_buf: u32;
+    var tid: u32;
+    var ix: i32;
+    var iy: i32;
+    var x: i64;
+    var y: i64;
+    var z: i64;
+    var r: u64;
+    var lambda: u64;
+    var p: logic<8>;
+    var pc: logic<8>;
+    var sin_sum: logic<11>;
+    var cos_sum: logic<11>;
+    var expect_p: logic<8>;
+
+    inst time_cnt: time_cnt_generator (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        SKIP_ONE_ASSERT: 1'b0,
+        TIME_CNT: _,
+        UPDATE: update,
+    );
+
+    inst dut: emission #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        UPDATE: update,
+        PATTERN_SETTINGS: pattern_settings,
+        EMISSION_BUS: emission_bus,
+        EMISSION_BUS_FOCUS: emission_bus,
+        EMISSION_BUS_RAW: emission_bus,
+        OUTPUT_MASK_BUS: output_mask_bus,
+        INTENSITY: intensity,
+        PHASE: phase,
+        DOUT_VALID: dout_valid,
+        GPIO_IN: gpio_in,
+        STOP: _,
+        TRANSITION_PENDING: _,
+        EXT_ACTIVE: _,
+        DEBUG_IDX: debug_idx,
+        DEBUG_BANK: debug_bank,
+        DEBUG_CYCLE: _,
+    );
+
+    assign emission_bus.VALUE = em_r2[emission_bus.BANK];
+    assign output_mask_bus.VALUE = om_r2;
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+        for b in 0..2 {
+            if emission_bus.RD_EN && emission_bus.BANK == b {
+                em_r1[b] = {
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd3}], em_mem[b][{emission_bus.ADDR[9:0], 2'd2}],
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd1}], em_mem[b][{emission_bus.ADDR[9:0], 2'd0}]
+                };
+                em_r2[b] = em_r1[b];
+            }
+        }
+        if output_mask_bus.RD_EN {
+            om_r1 = om_mem;
+            om_r2 = om_r1;
+        }
+    }
+
+    function isqrt (
+        v: input u64,
+    ) -> u64 {
+        var res: u64;
+        var cand: u64;
+        res = 0;
+        for i in rev 0..21 {
+            cand = res;
+            cand[i] = 1'b1;
+            if cand * cand <= v {
+                res = cand;
+            }
+        }
+        return res;
+    }
+
+    initial {
+        $readmemh("rtl/sim_1/new/emission/sin.txt", sin_table);
+        $readmemh("rtl/sim_1/new/emission/atan.txt", atan_table);
+
+        sys_time = 57'd1;
+        depth_v = DEPTH;
+        size_v = SIZE;
+        nf_v = NF;
+        cycle_buf[0] = SIZE;
+        cycle_buf[1] = SIZE / 4;
+        freq_div_buf[0] = 1;
+        freq_div_buf[1] = 3;
+        gpio_in[0] = 1'b0;
+        gpio_in[1] = 1'b0;
+        gpio_in[2] = 1'b0;
+        gpio_in[3] = 1'b0;
+        om_mem = '1;
+
+        pattern_settings.UPDATE = 1'b0;
+        pattern_settings.REQ_RD_BANK = 1'b0;
+        pattern_settings.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        pattern_settings.TRANSITION_VALUE = '0;
+        pattern_settings.MODE[0] = params::EMISSION_TYPE::FOCI;
+        pattern_settings.MODE[1] = params::EMISSION_TYPE::FOCI;
+        pattern_settings.SOUND_SPEED[0] = 16'd21760;
+        pattern_settings.SOUND_SPEED[1] = 16'd21760;
+        pattern_settings.CYCLE[0] = '0;
+        pattern_settings.FREQ_DIV[0] = '1;
+        pattern_settings.CYCLE[1] = '0;
+        pattern_settings.FREQ_DIV[1] = '1;
+        pattern_settings.REP[0] = '0;
+        pattern_settings.REP[1] = '0;
+        pattern_settings.NUM_FOCI[0] = NF as 8;
+        pattern_settings.NUM_FOCI[1] = NF as 8;
+
+        clk.next(10);
+
+        for b in 0..2 {
+            for i in 0..size_v * nf_v {
+                focus_x[b][i] = ((rnd.get_range(0, 255235) as i32) - 124164) as 18;
+                focus_y[b][i] = ((rnd.get_range(0, 256860) as i32) - 125789) as 18;
+                focus_z[b][i] = ((rnd.get_range(0, 262143) as i32) - 131072) as 18;
+                intensity_buf[b][i] = rnd.get_range(0, 255) as 8;
+                if i <: cycle_buf[b] * nf_v {
+                    em_mem[b][4 * i] = focus_x[b][i][15:0];
+                    em_mem[b][4 * i + 1] = {focus_y[b][i][13:0], focus_x[b][i][17:16]};
+                    em_mem[b][4 * i + 2] = {focus_z[b][i][11:0], focus_y[b][i][17:14]};
+                    em_mem[b][4 * i + 3] = {2'd0, intensity_buf[b][i], focus_z[b][i][17:12]};
+                }
+            }
+        }
+
+        for seg in 0..2 {
+            bank = seg;
+            clk.next(1);
+            pattern_settings.UPDATE = 1'b1;
+            pattern_settings.REQ_RD_BANK = bank as 1;
+            if bank == 0 {
+                pattern_settings.REP[0] = 16'hFFFF;
+                pattern_settings.CYCLE[0] = (cycle_buf[0] - 1) as 16;
+                pattern_settings.FREQ_DIV[0] = freq_div_buf[0] as 16;
+            } else {
+                pattern_settings.REP[1] = 16'd0;
+                pattern_settings.CYCLE[1] = (cycle_buf[1] - 1) as 16;
+                pattern_settings.FREQ_DIV[1] = freq_div_buf[1] as 16;
+            }
+            clk.next(1);
+            pattern_settings.UPDATE = 1'b0;
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if debug_bank == bank as 1 {
+                    break;
+                }
+            }
+            $assert(debug_bank == bank as 1);
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if !dout_valid {
+                    break;
+                }
+            }
+
+            frames = cycle_buf[bank] * freq_div_buf[bank];
+            for _f in 0..frames {
+                waited = 0;
+                for _c in 0..100000 {
+                    clk.next(1);
+                    if dout_valid {
+                        break;
+                    }
+                    waited = waited + 1;
+                }
+                $assert(waited <: 100000);
+                idx_buf = debug_idx;
+                tid = 0;
+                for id in 0..depth_v + 3 {
+                    ix = (id % 18) as i32;
+                    iy = (id / 18) as i32;
+                    if tid <: depth_v && !(iy == 1 && (ix == 1 || ix == 2 || ix == 16)) {
+                        sin_sum = 0;
+                        cos_sum = 0;
+                        for k in 0..nf_v {
+                            x = focus_x[bank][idx_buf * nf_v + k] - (4064 * ix + 5) / 10;
+                            y = focus_y[bank][idx_buf * nf_v + k] - (4064 * iy + 5) / 10;
+                            z = focus_z[bank][idx_buf * nf_v + k];
+                            r = isqrt((x * x + y * y + z * z) as u64);
+                            lambda = r * 16384 / 21760;
+                            p = lambda[7:0];
+                            if k != 0 {
+                                p = p + intensity_buf[bank][idx_buf * nf_v + k];
+                            }
+                            pc = p + 8'd64;
+                            sin_sum = sin_sum + sin_table[p];
+                            cos_sum = cos_sum + sin_table[pc];
+                        }
+                        sin_sum = sin_sum / nf_v;
+                        cos_sum = cos_sum / nf_v;
+                        expect_p = atan_table[{sin_sum[7:1], cos_sum[7:1]}];
+                        $assert(intensity == intensity_buf[bank][idx_buf * nf_v]);
+                        $assert(phase == expect_p);
+                        clk.next(1);
+                        tid = tid + 1;
+                    }
+                }
+                $assert(tid == depth_v);
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_emission_raw)]
+module test_emission_raw {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 16;
+
+    inst clk: $tb::clock_gen;
+
+    var rnd: $tb::random::<u16>;
+
+    inst emission_bus: emission_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+
+    var pattern_settings: settings::pattern_settings_t;
+    var gpio_in: logic [4];
+    var update: logic;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var dout_valid: logic;
+    var debug_idx: logic<16>;
+    var debug_bank: logic;
+
+    var em_mem: logic<16> [2, 4096];
+    var em_r1: logic<64> [2];
+    var em_r2: logic<64> [2];
+    var om_mem: logic<256>;
+    var om_r1: logic<256>;
+    var om_r2: logic<256>;
+
+    var cycle_buf: u32 [2];
+    var freq_div_buf: u32 [2];
+    var intensity_buf: logic<8> [2, 16, DEPTH];
+    var phase_buf: logic<8> [2, 16, DEPTH];
+
+    var depth_v: u32;
+    var size_v: u32;
+    var frames: u32;
+    var bank: u32;
+    var waited: u32;
+
+    inst time_cnt: time_cnt_generator (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        SKIP_ONE_ASSERT: 1'b0,
+        TIME_CNT: _,
+        UPDATE: update,
+    );
+
+    inst dut: emission #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        UPDATE: update,
+        PATTERN_SETTINGS: pattern_settings,
+        EMISSION_BUS: emission_bus,
+        EMISSION_BUS_FOCUS: emission_bus,
+        EMISSION_BUS_RAW: emission_bus,
+        OUTPUT_MASK_BUS: output_mask_bus,
+        INTENSITY: intensity,
+        PHASE: phase,
+        DOUT_VALID: dout_valid,
+        GPIO_IN: gpio_in,
+        STOP: _,
+        TRANSITION_PENDING: _,
+        EXT_ACTIVE: _,
+        DEBUG_IDX: debug_idx,
+        DEBUG_BANK: debug_bank,
+        DEBUG_CYCLE: _,
+    );
+
+    assign emission_bus.VALUE = em_r2[emission_bus.BANK];
+    assign output_mask_bus.VALUE = om_r2;
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+        for b in 0..2 {
+            if emission_bus.RD_EN && emission_bus.BANK == b {
+                em_r1[b] = {
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd3}], em_mem[b][{emission_bus.ADDR[9:0], 2'd2}],
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd1}], em_mem[b][{emission_bus.ADDR[9:0], 2'd0}]
+                };
+                em_r2[b] = em_r1[b];
+            }
+        }
+        if output_mask_bus.RD_EN {
+            om_r1 = om_mem;
+            om_r2 = om_r1;
+        }
+    }
+
+    initial {
+        sys_time = 57'd1;
+        depth_v = DEPTH;
+        size_v = SIZE;
+        cycle_buf[0] = SIZE;
+        cycle_buf[1] = SIZE / 4;
+        freq_div_buf[0] = 1;
+        freq_div_buf[1] = 3;
+        gpio_in[0] = 1'b0;
+        gpio_in[1] = 1'b0;
+        gpio_in[2] = 1'b0;
+        gpio_in[3] = 1'b0;
+        om_mem = '1;
+
+        pattern_settings.UPDATE = 1'b0;
+        pattern_settings.REQ_RD_BANK = 1'b0;
+        pattern_settings.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        pattern_settings.TRANSITION_VALUE = '0;
+        pattern_settings.MODE[0] = params::EMISSION_TYPE::RAW;
+        pattern_settings.MODE[1] = params::EMISSION_TYPE::RAW;
+        pattern_settings.CYCLE[0] = '0;
+        pattern_settings.FREQ_DIV[0] = '1;
+        pattern_settings.CYCLE[1] = '0;
+        pattern_settings.FREQ_DIV[1] = '1;
+        pattern_settings.REP[0] = '0;
+        pattern_settings.REP[1] = '0;
+        pattern_settings.SOUND_SPEED[0] = '0;
+        pattern_settings.SOUND_SPEED[1] = '0;
+        pattern_settings.NUM_FOCI[0] = 8'd1;
+        pattern_settings.NUM_FOCI[1] = 8'd1;
+
+        clk.next(10);
+
+        for b in 0..2 {
+            for i in 0..size_v {
+                for k in 0..depth_v {
+                    intensity_buf[b][i][k] = rnd.get_range(0, 255) as 8;
+                    phase_buf[b][i][k] = rnd.get_range(0, 255) as 8;
+                    if i <: cycle_buf[b] {
+                        em_mem[b][i * 256 + k] = {intensity_buf[b][i][k], phase_buf[b][i][k]};
+                    }
+                }
+            }
+        }
+
+        for seg in 0..2 {
+            bank = seg;
+            clk.next(1);
+            pattern_settings.UPDATE = 1'b1;
+            pattern_settings.REQ_RD_BANK = bank as 1;
+            if bank == 0 {
+                pattern_settings.REP[0] = 16'hFFFF;
+                pattern_settings.CYCLE[0] = (cycle_buf[0] - 1) as 16;
+                pattern_settings.FREQ_DIV[0] = freq_div_buf[0] as 16;
+            } else {
+                pattern_settings.REP[1] = 16'd0;
+                pattern_settings.CYCLE[1] = (cycle_buf[1] - 1) as 16;
+                pattern_settings.FREQ_DIV[1] = freq_div_buf[1] as 16;
+            }
+            clk.next(1);
+            pattern_settings.UPDATE = 1'b0;
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if debug_bank == bank as 1 {
+                    break;
+                }
+            }
+            $assert(debug_bank == bank as 1);
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if !dout_valid {
+                    break;
+                }
+            }
+
+            frames = cycle_buf[bank] * freq_div_buf[bank];
+            for _f in 0..frames {
+                waited = 0;
+                for _c in 0..100000 {
+                    clk.next(1);
+                    if dout_valid {
+                        break;
+                    }
+                    waited = waited + 1;
+                }
+                $assert(waited <: 100000);
+                for k in 0..depth_v {
+                    $assert(intensity == intensity_buf[bank][debug_idx][k]);
+                    $assert(phase == phase_buf[bank][debug_idx][k]);
+                    clk.next(1);
+                }
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_output_mask)]
+module test_output_mask {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 16;
+
+    inst clk: $tb::clock_gen;
+
+    var rnd: $tb::random::<u16>;
+
+    inst emission_bus: emission_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+
+    var pattern_settings: settings::pattern_settings_t;
+    var gpio_in: logic [4];
+    var update: logic;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var dout_valid: logic;
+    var debug_idx: logic<16>;
+    var debug_bank: logic;
+
+    var em_mem: logic<16> [2, 4096];
+    var em_r1: logic<64> [2];
+    var em_r2: logic<64> [2];
+    var om_mem: logic<256>;
+    var om_r1: logic<256>;
+    var om_r2: logic<256>;
+
+    var cycle_buf: u32 [2];
+    var freq_div_buf: u32 [2];
+    var intensity_buf: logic<8> [2, 16, DEPTH];
+    var phase_buf: logic<8> [2, 16, DEPTH];
+
+    var output_mask: logic<256>;
+    var switch_to: u32 [8];
+    var mask_op: u32 [8];
+    var depth_v: u32;
+    var size_v: u32;
+    var frames: u32;
+    var bank: u32;
+    var waited: u32;
+
+    inst time_cnt: time_cnt_generator (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        SKIP_ONE_ASSERT: 1'b0,
+        TIME_CNT: _,
+        UPDATE: update,
+    );
+
+    inst dut: emission #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        UPDATE: update,
+        PATTERN_SETTINGS: pattern_settings,
+        EMISSION_BUS: emission_bus,
+        EMISSION_BUS_FOCUS: emission_bus,
+        EMISSION_BUS_RAW: emission_bus,
+        OUTPUT_MASK_BUS: output_mask_bus,
+        INTENSITY: intensity,
+        PHASE: phase,
+        DOUT_VALID: dout_valid,
+        GPIO_IN: gpio_in,
+        STOP: _,
+        TRANSITION_PENDING: _,
+        EXT_ACTIVE: _,
+        DEBUG_IDX: debug_idx,
+        DEBUG_BANK: debug_bank,
+        DEBUG_CYCLE: _,
+    );
+
+    assign emission_bus.VALUE = em_r2[emission_bus.BANK];
+    assign output_mask_bus.VALUE = om_r2;
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+        for b in 0..2 {
+            if emission_bus.RD_EN && emission_bus.BANK == b {
+                em_r1[b] = {
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd3}], em_mem[b][{emission_bus.ADDR[9:0], 2'd2}],
+                    em_mem[b][{emission_bus.ADDR[9:0], 2'd1}], em_mem[b][{emission_bus.ADDR[9:0], 2'd0}]
+                };
+                em_r2[b] = em_r1[b];
+            }
+        }
+        if output_mask_bus.RD_EN {
+            om_r1 = om_mem;
+            om_r2 = om_r1;
+        }
+    }
+
+    initial {
+        sys_time = 57'd1;
+        depth_v = DEPTH;
+        size_v = SIZE;
+        cycle_buf[0] = SIZE;
+        cycle_buf[1] = SIZE / 4;
+        freq_div_buf[0] = 1;
+        freq_div_buf[1] = 3;
+        gpio_in[0] = 1'b0;
+        gpio_in[1] = 1'b0;
+        gpio_in[2] = 1'b0;
+        gpio_in[3] = 1'b0;
+        om_mem = '1;
+
+        pattern_settings.UPDATE = 1'b0;
+        pattern_settings.REQ_RD_BANK = 1'b0;
+        pattern_settings.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        pattern_settings.TRANSITION_VALUE = '0;
+        pattern_settings.MODE[0] = params::EMISSION_TYPE::RAW;
+        pattern_settings.MODE[1] = params::EMISSION_TYPE::RAW;
+        pattern_settings.CYCLE[0] = '0;
+        pattern_settings.FREQ_DIV[0] = '1;
+        pattern_settings.CYCLE[1] = '0;
+        pattern_settings.FREQ_DIV[1] = '1;
+        pattern_settings.REP[0] = '0;
+        pattern_settings.REP[1] = '0;
+        pattern_settings.SOUND_SPEED[0] = '0;
+        pattern_settings.SOUND_SPEED[1] = '0;
+        pattern_settings.NUM_FOCI[0] = 8'd1;
+        pattern_settings.NUM_FOCI[1] = 8'd1;
+
+        clk.next(10);
+
+        for b in 0..2 {
+            for i in 0..size_v {
+                for k in 0..depth_v {
+                    intensity_buf[b][i][k] = rnd.get_range(0, 255) as 8;
+                    phase_buf[b][i][k] = rnd.get_range(0, 255) as 8;
+                    if i <: cycle_buf[b] {
+                        em_mem[b][i * 256 + k] = {intensity_buf[b][i][k], phase_buf[b][i][k]};
+                    }
+                }
+            }
+        }
+
+        switch_to[0] = 1;
+        switch_to[1] = 0;
+        switch_to[2] = 2;
+        switch_to[3] = 1;
+        switch_to[4] = 2;
+        switch_to[5] = 0;
+        switch_to[6] = 1;
+        switch_to[7] = 0;
+        mask_op[0] = 0;
+        mask_op[1] = 0;
+        mask_op[2] = 1;
+        mask_op[3] = 0;
+        mask_op[4] = 1;
+        mask_op[5] = 0;
+        mask_op[6] = 2;
+        mask_op[7] = 0;
+
+        output_mask = '1;
+        bank = 0;
+        for s in 0..8 {
+            if switch_to[s] != 2 {
+                bank = switch_to[s];
+                clk.next(1);
+                pattern_settings.UPDATE = 1'b1;
+                pattern_settings.REQ_RD_BANK = bank as 1;
+                if bank == 0 {
+                    pattern_settings.REP[0] = 16'hFFFF;
+                    pattern_settings.CYCLE[0] = (cycle_buf[0] - 1) as 16;
+                    pattern_settings.FREQ_DIV[0] = freq_div_buf[0] as 16;
+                } else {
+                    pattern_settings.REP[1] = 16'hFFFF;
+                    pattern_settings.CYCLE[1] = (cycle_buf[1] - 1) as 16;
+                    pattern_settings.FREQ_DIV[1] = freq_div_buf[1] as 16;
+                }
+                clk.next(1);
+                pattern_settings.UPDATE = 1'b0;
+
+                for _c in 0..100000 {
+                    clk.next(1);
+                    if debug_bank == bank as 1 {
+                        break;
+                    }
+                }
+                $assert(debug_bank == bank as 1);
+            }
+
+            if mask_op[s] == 1 {
+                for i in 0..256 {
+                    output_mask[i] = rnd.get_range(0, 1) as 1;
+                }
+                om_mem = output_mask;
+            }
+            if mask_op[s] == 2 {
+                output_mask = '0;
+                om_mem = output_mask;
+            }
+
+            for _c in 0..100000 {
+                clk.next(1);
+                if !dout_valid {
+                    break;
+                }
+            }
+
+            frames = cycle_buf[bank] * freq_div_buf[bank];
+            for _f in 0..frames {
+                waited = 0;
+                for _c in 0..100000 {
+                    clk.next(1);
+                    if dout_valid {
+                        break;
+                    }
+                    waited = waited + 1;
+                }
+                $assert(waited <: 100000);
+                $assert(debug_bank == bank as 1);
+                for k in 0..depth_v {
+                    if output_mask[k] {
+                        $assert(intensity == intensity_buf[bank][debug_idx][k]);
+                    } else {
+                        $assert(intensity == 8'h00);
+                    }
+                    $assert(phase == phase_buf[bank][debug_idx][k]);
+                    clk.next(1);
+                }
+            }
+        }
+
+        $finish();
+    }
+}

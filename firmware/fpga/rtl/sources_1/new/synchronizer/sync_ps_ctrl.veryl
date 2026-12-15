@@ -1,0 +1,82 @@
+#[sv("use_dsp = \"no\"")]
+module sync_ps_ctrl (
+    CLK: input clock,
+    SETTINGS: input settings::sync_ps_settings_t,
+    EDGE: input logic,
+    FINE: input logic,
+    EDGE_DIFF: input signed logic<14>,
+    RATE: output signed logic<16>,
+    RATE_TOGGLE: output logic,
+) {
+    const RateMax: i32 = 18000;
+    const IntegMax: i32 = RateMax * 256;
+    const FreqWindow: i32 = 16;
+    const ErrMax: i32 = 31;
+
+    #[allow(initial_assign)]
+    var integ: signed logic<32>;
+    #[allow(initial_assign)]
+    var rate: signed logic<16>;
+    #[allow(initial_assign)]
+    var rate_toggle: logic;
+
+    initial {
+        integ = '0;
+        rate = '0;
+        rate_toggle = 1'b0;
+    }
+
+    assign RATE = rate;
+    assign RATE_TOGGLE = rate_toggle;
+
+    var err_raw: signed logic<15>;
+    var err: signed logic<6>;
+    assign err_raw = (EDGE_DIFF as 15) * 15'sd2 + 15'sd1;
+    assign err = if err_raw >: ErrMax ? ErrMax as 6 : if err_raw <: -ErrMax ? -ErrMax as 6 : err_raw as 6;
+
+    var in_freq_window: logic;
+    assign in_freq_window = (EDGE_DIFF <= FreqWindow) && (EDGE_DIFF >= -FreqWindow);
+
+    var gain: logic<16>;
+    assign gain = if FINE ? SETTINGS.KI : if in_freq_window ? SETTINGS.KF : 16'd0;
+
+    var integ_delta: signed logic<23>;
+    var integ_sum: signed logic<33>;
+    var integ_next: signed logic<32>;
+    assign integ_delta = err * $signed({1'b0, gain});
+    assign integ_sum = (integ as 33) + (integ_delta as 33);
+    assign integ_next = if integ_sum >: IntegMax ?
+        IntegMax as 32
+    : if integ_sum <: -IntegMax ?
+        -IntegMax as 32
+    :
+        integ_sum as 32
+    ;
+
+    var prop: signed logic<23>;
+    var rate_sum: signed logic<24>;
+    var rate_next: signed logic<16>;
+    assign prop = if FINE ? err * $signed({1'b0, SETTINGS.KP}) : 23'sd0;
+    assign rate_sum = integ_next[31:8] + (prop as 24);
+    assign rate_next = if rate_sum >: RateMax ?
+        RateMax as 16
+    : if rate_sum <: -RateMax ?
+        -RateMax as 16
+    :
+        rate_sum as 16
+    ;
+
+    always_ff (CLK) {
+        if SETTINGS.UPDATE {
+            if ~SETTINGS.ENABLE {
+                integ = '0;
+                rate = 16'sd0;
+                rate_toggle = ~rate_toggle;
+            }
+        } else if EDGE & SETTINGS.ENABLE {
+            integ = integ_next;
+            rate = rate_next;
+            rate_toggle = ~rate_toggle;
+        }
+    }
+}

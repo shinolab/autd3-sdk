@@ -1,0 +1,223 @@
+module step_calculator #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    DIN_VALID: input logic,
+    COMPLETION_STEPS_INTENSITY: input logic<16>,
+    COMPLETION_STEPS_PHASE: input logic<16>,
+    INTENSITY: input logic<8>,
+    PHASE: input logic<8>,
+    UPDATE_RATE_INTENSITY: output logic<16>,
+    UPDATE_RATE_PHASE: output logic<16>,
+    INTENSITY_OUT: output logic<8>,
+    PHASE_OUT: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    enum state_t: logic<2> {
+        IDLE,
+        WAIT_CALC,
+        OUTPUT,
+    }
+
+    #[allow(initial_assign)]
+    var current_target_mem: logic<16> [256];
+    #[allow(initial_assign)]
+    var diff_mem_i: logic<8> [256];
+    #[allow(initial_assign)]
+    var diff_mem_p: logic<8> [256];
+    #[allow(initial_assign)]
+    var step_rem_mem_i: logic<16> [256];
+    #[allow(initial_assign)]
+    var step_rem_mem_p: logic<16> [256];
+    #[allow(initial_assign)]
+    var dout_valid: logic;
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    var output_cnt: logic<8>;
+    var cnt: logic<8>;
+    var reset_in_i: logic;
+    var reset_in_p: logic;
+    var first_in: logic;
+    var diff_tmp_i: logic<8>;
+    var diff_i: logic<8>;
+    var diff_tmp_p: logic<8>;
+    var diff_p: logic<8>;
+    var din_delayed: logic<16>;
+    var div_out_i: logic<32>;
+    var div_out_p: logic<32>;
+    var div_user_i: logic<10>;
+    var div_user_p: logic<10>;
+    var intensity_out: logic<8>;
+    var phase_out: logic<8>;
+    var update_rate_i: logic<16>;
+    var update_rate_p: logic<16>;
+
+    initial {
+        for i in 0..256 {
+            current_target_mem[i] = 0;
+            diff_mem_i[i] = 0;
+            diff_mem_p[i] = 0;
+            step_rem_mem_i[i] = 0;
+            step_rem_mem_p[i] = 0;
+        }
+        dout_valid = 0;
+        state = state_t::IDLE;
+    }
+
+    let current_i: logic<8> = current_target_mem[cnt][15:8];
+    let current_p: logic<8> = current_target_mem[cnt][7:0];
+    let intensity_din: logic<8> = din_delayed[15:8];
+    let phase_din: logic<8> = din_delayed[7:0];
+    let step_quo_i: logic<16> = div_out_i[31:16];
+    let step_rem_i: logic<16> = div_out_i[15:0];
+    let step_quo_p: logic<16> = div_out_p[31:16];
+    let step_rem_p: logic<16> = div_out_p[15:0];
+    let intensity_q: logic<8> = div_user_i[9:2];
+    let first_out: logic = div_user_i[1];
+    let reset_out_i: logic = div_user_i[0];
+    let phase_q: logic<8> = div_user_p[9:2];
+    let reset_out_p: logic = div_user_p[0];
+    let rem_cur_i: logic<16> = if reset_out_i ? step_rem_i : step_rem_mem_i[output_cnt];
+    let rem_cur_p: logic<16> = if reset_out_p ? step_rem_p : step_rem_mem_p[output_cnt];
+    let rem_left_i: logic = rem_cur_i != 0;
+    let rem_left_p: logic = rem_cur_p != 0;
+    let diff_short_p: logic<8> = if diff_tmp_p >= 8'd128 ? 9'd256 - diff_tmp_p : diff_tmp_p;
+
+    assign INTENSITY_OUT = intensity_out;
+    assign PHASE_OUT = phase_out;
+    assign UPDATE_RATE_INTENSITY = update_rate_i;
+    assign UPDATE_RATE_PHASE = update_rate_p;
+    assign DOUT_VALID = dout_valid;
+
+    inst delay_fifo_din: delay_fifo #(
+        WIDTH: 16,
+        DEPTH: 2,
+    ) (
+        CLK: CLK,
+        DIN: {INTENSITY, PHASE},
+        DOUT: din_delayed,
+    );
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst div_i: div_16_16_model (
+        aclk: CLK,
+        s_axis_divisor_tvalid: 1'b1,
+        s_axis_divisor_tdata: COMPLETION_STEPS_INTENSITY,
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: {intensity_din, first_in, reset_in_i},
+        s_axis_dividend_tdata: {diff_i, 8'h00},
+        m_axis_dout_tvalid: _,
+        m_axis_dout_tuser: div_user_i,
+        m_axis_dout_tdata: div_out_i,
+    );
+    #[else]
+    inst div_i: $sv::div_16_16 (
+        aclk: CLK,
+        s_axis_divisor_tvalid: 1'b1,
+        s_axis_divisor_tdata: COMPLETION_STEPS_INTENSITY,
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: {intensity_din, first_in, reset_in_i},
+        s_axis_dividend_tdata: {diff_i, 8'h00},
+        m_axis_dout_tvalid: _,
+        m_axis_dout_tuser: div_user_i,
+        m_axis_dout_tdata: div_out_i,
+    );
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    inst div_p: div_16_16_model (
+        aclk: CLK,
+        s_axis_divisor_tvalid: 1'b1,
+        s_axis_divisor_tdata: COMPLETION_STEPS_PHASE,
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: {phase_din, 1'b0, reset_in_p},
+        s_axis_dividend_tdata: {diff_p, 8'h00},
+        m_axis_dout_tvalid: _,
+        m_axis_dout_tuser: div_user_p,
+        m_axis_dout_tdata: div_out_p,
+    );
+    #[else]
+    inst div_p: $sv::div_16_16 (
+        aclk: CLK,
+        s_axis_divisor_tvalid: 1'b1,
+        s_axis_divisor_tdata: COMPLETION_STEPS_PHASE,
+        s_axis_dividend_tvalid: 1'b1,
+        s_axis_dividend_tuser: {phase_din, 1'b0, reset_in_p},
+        s_axis_dividend_tdata: {diff_p, 8'h00},
+        m_axis_dout_tvalid: _,
+        m_axis_dout_tuser: div_user_p,
+        m_axis_dout_tdata: div_out_p,
+    );
+
+    always_ff (CLK) {
+        if DIN_VALID {
+            current_target_mem[cnt] = {INTENSITY, PHASE};
+        }
+    }
+
+    always_ff (CLK) {
+        diff_tmp_i = if INTENSITY <: current_i ? current_i - INTENSITY : INTENSITY - current_i;
+        diff_tmp_p = if PHASE <: current_p ? current_p - PHASE : PHASE - current_p;
+
+        first_in = (state == state_t::IDLE) & DIN_VALID;
+
+        intensity_out = intensity_q;
+        phase_out = phase_q;
+
+        if cnt == 0 || cnt == DEPTH + 1 || diff_tmp_i == 0 {
+            reset_in_i = 1'b0;
+            diff_i = diff_mem_i[cnt];
+        } else {
+            reset_in_i = 1'b1;
+            diff_i = diff_tmp_i;
+            diff_mem_i[cnt] = diff_tmp_i;
+        }
+        if cnt == 0 || cnt == DEPTH + 1 || diff_tmp_p == 0 {
+            reset_in_p = 1'b0;
+            diff_p = diff_mem_p[cnt];
+        } else {
+            reset_in_p = 1'b1;
+            diff_p = diff_short_p;
+            diff_mem_p[cnt] = diff_short_p;
+        }
+
+        update_rate_i = step_quo_i + {15'd0, rem_left_i};
+        update_rate_p = step_quo_p + {15'd0, rem_left_p};
+        if state == state_t::OUTPUT {
+            step_rem_mem_i[output_cnt] = rem_cur_i - {15'd0, rem_left_i};
+            step_rem_mem_p[output_cnt] = rem_cur_p - {15'd0, rem_left_p};
+        }
+    }
+
+    always_ff (CLK) {
+        case state {
+            state_t::IDLE: {
+                dout_valid = 1'b0;
+                output_cnt = 0;
+                if DIN_VALID {
+                    cnt = 1;
+                    state = state_t::WAIT_CALC;
+                } else {
+                    cnt = 0;
+                }
+            }
+            state_t::WAIT_CALC: {
+                cnt = cnt + 1;
+                if first_out {
+                    state = state_t::OUTPUT;
+                }
+            }
+            state_t::OUTPUT: {
+                cnt = if cnt == DEPTH + 1 ? cnt : cnt + 1;
+                output_cnt = output_cnt + 1;
+                dout_valid = 1'b1;
+                if output_cnt == DEPTH - 1 {
+                    state = state_t::IDLE;
+                }
+            }
+            default: {
+                state = state_t::IDLE;
+            }
+        }
+    }
+}

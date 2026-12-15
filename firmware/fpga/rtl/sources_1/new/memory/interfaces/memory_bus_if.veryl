@@ -1,0 +1,17 @@
+interface memory_bus_if {
+    var BUS_CLK: clock;
+    var CS_N: logic;
+    var WE_N: logic;
+    var BRAM_ADDR: logic<16>;
+    var DATA_IN: logic<16>;
+    var DATA_OUT: logic<16>;
+
+    modport bram_port {
+        BUS_CLK: input,
+        CS_N: input,
+        WE_N: input,
+        BRAM_ADDR: input,
+        DATA_IN: input,
+        DATA_OUT: output,
+    }
+}

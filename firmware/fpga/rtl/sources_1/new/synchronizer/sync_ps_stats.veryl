@@ -1,0 +1,108 @@
+module sync_ps_stats (
+    CLK: input clock,
+    STATUS: input settings::sync_ps_status_t,
+    SNAPSHOT: input logic,
+    CLEAR: input logic,
+    DIFF_MIN: output signed logic<16>,
+    DIFF_MAX: output signed logic<16>,
+    DIFF_OUTLIERS: output logic<16>,
+    RATE_MIN: output signed logic<16>,
+    RATE_MAX: output signed logic<16>,
+    FINE_EXITS: output logic<16>,
+) {
+    const DiffMinEmpty: signed logic<16> = 16'sh7FFF;
+    const DiffMaxEmpty: signed logic<16> = 16'sh8000;
+
+    #[allow(initial_assign)]
+    var diff_min: signed logic<16>;
+    #[allow(initial_assign)]
+    var diff_max: signed logic<16>;
+    #[allow(initial_assign)]
+    var diff_outliers: logic<16>;
+    #[allow(initial_assign)]
+    var rate_min: signed logic<16>;
+    #[allow(initial_assign)]
+    var rate_max: signed logic<16>;
+    #[allow(initial_assign)]
+    var fine_exits: logic<16>;
+    #[allow(initial_assign)]
+    var fine_prev: logic;
+
+    #[allow(initial_assign)]
+    var diff_min_hold: signed logic<16>;
+    #[allow(initial_assign)]
+    var diff_max_hold: signed logic<16>;
+    #[allow(initial_assign)]
+    var diff_outliers_hold: logic<16>;
+    #[allow(initial_assign)]
+    var rate_min_hold: signed logic<16>;
+    #[allow(initial_assign)]
+    var rate_max_hold: signed logic<16>;
+    #[allow(initial_assign)]
+    var fine_exits_hold: logic<16>;
+
+    initial {
+        diff_min = DiffMinEmpty;
+        diff_max = DiffMaxEmpty;
+        diff_outliers = '0;
+        rate_min = '0;
+        rate_max = '0;
+        fine_exits = '0;
+        fine_prev = 1'b0;
+        diff_min_hold = DiffMinEmpty;
+        diff_max_hold = DiffMaxEmpty;
+        diff_outliers_hold = '0;
+        rate_min_hold = '0;
+        rate_max_hold = '0;
+        fine_exits_hold = '0;
+    }
+
+    assign DIFF_MIN = diff_min_hold;
+    assign DIFF_MAX = diff_max_hold;
+    assign DIFF_OUTLIERS = diff_outliers_hold;
+    assign RATE_MIN = rate_min_hold;
+    assign RATE_MAX = rate_max_hold;
+    assign FINE_EXITS = fine_exits_hold;
+
+    var diff: signed logic<16>;
+    assign diff = STATUS.EDGE_DIFF as 16;
+
+    var diff_min_base: signed logic<16>;
+    var diff_max_base: signed logic<16>;
+    var diff_outliers_base: logic<16>;
+    var rate_min_base: signed logic<16>;
+    var rate_max_base: signed logic<16>;
+    var fine_exits_base: logic<16>;
+    assign diff_min_base = if CLEAR ? DiffMinEmpty : diff_min;
+    assign diff_max_base = if CLEAR ? DiffMaxEmpty : diff_max;
+    assign diff_outliers_base = if CLEAR ? '0 : diff_outliers;
+    assign rate_min_base = if CLEAR ? STATUS.RATE : rate_min;
+    assign rate_max_base = if CLEAR ? STATUS.RATE : rate_max;
+    assign fine_exits_base = if CLEAR ? '0 : fine_exits;
+
+    var outlier: logic;
+    var fine_exit: logic;
+    assign outlier = STATUS.EDGE && ((diff >: 16'sd1) || (diff <: -16'sd1));
+    assign fine_exit = fine_prev & ~STATUS.FINE;
+
+    always_ff (CLK) {
+        fine_prev = STATUS.FINE;
+        diff_min = if STATUS.EDGE && (diff <: diff_min_base) ? diff : diff_min_base;
+        diff_max = if STATUS.EDGE && (diff >: diff_max_base) ? diff : diff_max_base;
+        diff_outliers = diff_outliers_base + ((outlier && (diff_outliers_base != '1)) as 16);
+        rate_min = if STATUS.RATE <: rate_min_base ? STATUS.RATE : rate_min_base;
+        rate_max = if STATUS.RATE >: rate_max_base ? STATUS.RATE : rate_max_base;
+        fine_exits = fine_exits_base + ((fine_exit && (fine_exits_base != '1)) as 16);
+    }
+
+    always_ff (CLK) {
+        if SNAPSHOT {
+            diff_min_hold = diff_min;
+            diff_max_hold = diff_max;
+            diff_outliers_hold = diff_outliers;
+            rate_min_hold = rate_min;
+            rate_max_hold = rate_max;
+            fine_exits_hold = fine_exits;
+        }
+    }
+}

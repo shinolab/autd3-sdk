@@ -1,0 +1,227 @@
+package params {
+    const NumTransducers: i32 = 249;
+    const NumBanks: i32 = 2;
+
+    const EmissionMaxIndices: i32 = 1024;
+    const EmissionSlotWords: i32 = 256;
+    const FocusWords: i32 = 4;
+    const EmissionWrAddrWidth: i32 = $clog2(EmissionMaxIndices * EmissionSlotWords);
+    const EmissionRdAddrWidth: i32 = $clog2(EmissionMaxIndices * 64);
+    const NumFociMax: i32 = 8;
+
+    const UltrasoundFreqHz: i32 = 40000;
+    const RepInfinite: bit<16> = 16'hFFFF;
+    const SyncCycleTicks: i32 = 20480;
+
+    const FuncDynamicFreqBit: i32 = 1;
+    const FuncFlashOtaBit: i32 = 2;
+    const FuncStrictSilencerGuardBit: i32 = 3;
+    const FuncCpuWatchdogBit: i32 = 4;
+    const FuncSyncPhaseLockBit: i32 = 5;
+    const FuncEmulatorBit: i32 = 7;
+
+    const SetResultTransitionInvalidBit: i32 = 15;
+
+    const FlashWritableBase: bit<24> = 24'h800000;
+    const FlashEnd: bit<25> = 25'h1000000;
+    const FlashImageBase: bit<24> = 24'h800100;
+    const FlashBufBytes: i32 = 1024;
+    const FlashUsrAccessGolden: bit<32> = 32'h474F4C44;
+    const FlashUsrAccessUpdate: bit<32> = 32'h55504454;
+
+    const VersionNumMajor: bit<8> = 8'd0;
+    const VersionNumMinor: bit<8> = 8'd15;
+    const VersionNumPatch: bit<8> = 8'd0;
+
+    enum CTL_FLAG_BIT: i32 {
+        MOD_SET = 0,
+        PATTERN_SET = 1,
+        SILENCER_SET = 2,
+        DEBUG_SET = 4,
+        SYNC_SET = 5,
+        GPIO_IN_0 = 8,
+        GPIO_IN_1 = 9,
+        GPIO_IN_2 = 10,
+        GPIO_IN_3 = 11,
+        FAILSAFE = 12,
+        FORCE_FAN = 13,
+    }
+
+    enum FPGA_STATE_BIT: i32 {
+        THERMAL_ASSERT = 0,
+        MOD_BANK = 1,
+        PATTERN_BANK = 2,
+        PATTERN_MODE = 3,
+        PATTERN_STOPPED = 4,
+        MOD_STOPPED = 5,
+        PATTERN_TRANSITION_PENDING = 6,
+        MOD_TRANSITION_PENDING = 7,
+    }
+
+    enum BRAM_SELECT: logic<8> {
+        CONTROLLER = 8'h00,
+        PHASE_CORR = 8'h01,
+        OUTPUT_MASK = 8'h02,
+        FLASH = 8'h03,
+        FLASH_BUF = 8'h04,
+        PWE_TABLE = 8'h06,
+        WATCHDOG = 8'h07,
+        SYNC_PS = 8'h08,
+        MOD = 8'h40,
+        EMISSION = 8'hC0,
+    }
+
+    enum ADDR_FLASH: logic<8> {
+        CMD = 8'h00,
+        ADDR_0 = 8'h01,
+        ADDR_1 = 8'h02,
+        LEN_0 = 8'h03,
+        LEN_1 = 8'h04,
+        STATUS = 8'h05,
+        RESULT_0 = 8'h06,
+        RESULT_1 = 8'h07,
+        USR_ACCESS_0 = 8'h08,
+        USR_ACCESS_1 = 8'h09,
+    }
+
+    enum ADDR_WATCHDOG: logic<8> {
+        KICK = 8'h00,
+        TIMEOUT = 8'h01,
+        RELEASE = 8'h02,
+        STATE = 8'h03,
+    }
+
+    enum ADDR_SYNC_PS: logic<8> {
+        CTL = 8'h00,
+        KP = 8'h01,
+        KI = 8'h02,
+        KF = 8'h03,
+        STATS_CTL = 8'h04,
+        DIFF_MIN = 8'h05,
+        DIFF_MAX = 8'h06,
+        DIFF_OUTLIERS = 8'h07,
+        RATE_MIN = 8'h08,
+        RATE_MAX = 8'h09,
+        FINE_EXITS = 8'h0A,
+        TDC_BUF = 8'h80,
+    }
+
+    enum FLASH_OP: logic<8> {
+        CRC32 = 8'h02,
+        ERASE = 8'h03,
+        PROGRAM = 8'h04,
+        REBOOT = 8'h05,
+    }
+
+    enum FLASH_ERR: logic<8> {
+        NONE = 8'h00,
+        PROTECTED = 8'h01,
+        TIMEOUT = 8'h02,
+        INVALID = 8'h03,
+    }
+
+    enum TRANSITION_MODE: logic<8> {
+        SYNC_IDX = 8'h00,
+        SYS_TIME = 8'h01,
+        GPIO = 8'h02,
+        EXT = 8'hF0,
+        IMMEDIATE = 8'hFF,
+    }
+
+    enum EMISSION_TYPE: logic {
+        FOCI = 1'b0,
+        RAW = 1'b1,
+    }
+
+    enum SILENCER_FLAG_BIT: i32 {
+        FIXED_UPDATE_RATE_MODE = 0,
+        STRICT_MODE = 1,
+    }
+
+    enum GPIO_O_TYPE: logic<8> {
+        NONE = 8'h00,
+        BASE_SIG = 8'h01,
+        THERMO = 8'h02,
+        FORCE_FAN = 8'h03,
+        SYNC = 8'h10,
+        SYNC_RAW = 8'h11,
+        MOD_BANK = 8'h20,
+        MOD_IDX = 8'h21,
+        PATTERN_BANK = 8'h50,
+        PATTERN_IDX = 8'h51,
+        IS_STM_MODE = 8'h52,
+        SYS_TIME_EQ = 8'h60,
+        SYNC_DIFF = 8'h70,
+        PWM_OUT = 8'hE0,
+        DIRECT = 8'hF0,
+    }
+
+    enum ADDR: logic<8> {
+        CTL_FLAG = 8'h00,
+        FPGA_STATE = 8'h01,
+        VERSION_NUM_MAJOR = 8'h02,
+        VERSION_NUM_MINOR = 8'h03,
+        VERSION_NUM_PATCH = 8'h04,
+        FUNCTION_BITS = 8'h05,
+        SILENCER_SET_RESULT = 8'h06,
+        SYNC_TIME_0 = 8'h10,
+        SYNC_TIME_1 = 8'h11,
+        SYNC_TIME_2 = 8'h12,
+        SYNC_TIME_3 = 8'h13,
+        MOD_MEM_WR_BANK = 8'h20,
+        MOD_MEM_WR_PAGE = 8'h21,
+        MOD_REQ_RD_BANK = 8'h22,
+        MOD_CYCLE0 = 8'h23,
+        MOD_CYCLE1 = 8'h24,
+        MOD_FREQ_DIV0 = 8'h25,
+        MOD_FREQ_DIV1 = 8'h26,
+        MOD_REP0 = 8'h27,
+        MOD_REP1 = 8'h28,
+        MOD_TRANSITION_MODE = 8'h29,
+        MOD_TRANSITION_VALUE_0 = 8'h2A,
+        MOD_TRANSITION_VALUE_1 = 8'h2B,
+        MOD_TRANSITION_VALUE_2 = 8'h2C,
+        MOD_TRANSITION_VALUE_3 = 8'h2D,
+        SILENCER_FLAG = 8'h40,
+        SILENCER_UPDATE_RATE_INTENSITY = 8'h41,
+        SILENCER_UPDATE_RATE_PHASE = 8'h42,
+        SILENCER_COMPLETION_STEPS_INTENSITY = 8'h43,
+        SILENCER_COMPLETION_STEPS_PHASE = 8'h44,
+        PATTERN_MEM_WR_BANK = 8'h50,
+        PATTERN_MEM_WR_PAGE = 8'h51,
+        PATTERN_REQ_RD_BANK = 8'h52,
+        PATTERN_CYCLE0 = 8'h53,
+        PATTERN_CYCLE1 = 8'h54,
+        PATTERN_FREQ_DIV0 = 8'h55,
+        PATTERN_FREQ_DIV1 = 8'h56,
+        PATTERN_REP0 = 8'h57,
+        PATTERN_REP1 = 8'h58,
+        PATTERN_MODE0 = 8'h59,
+        PATTERN_MODE1 = 8'h5A,
+        PATTERN_SOUND_SPEED0 = 8'h5B,
+        PATTERN_SOUND_SPEED1 = 8'h5C,
+        PATTERN_NUM_FOCI0 = 8'h5D,
+        PATTERN_NUM_FOCI1 = 8'h5E,
+        PATTERN_TRANSITION_MODE = 8'h5F,
+        PATTERN_TRANSITION_VALUE_0 = 8'h60,
+        PATTERN_TRANSITION_VALUE_1 = 8'h61,
+        PATTERN_TRANSITION_VALUE_2 = 8'h62,
+        PATTERN_TRANSITION_VALUE_3 = 8'h63,
+        DEBUG_VALUE0_0 = 8'hF0,
+        DEBUG_VALUE0_1 = 8'hF1,
+        DEBUG_VALUE0_2 = 8'hF2,
+        DEBUG_VALUE0_3 = 8'hF3,
+        DEBUG_VALUE1_0 = 8'hF4,
+        DEBUG_VALUE1_1 = 8'hF5,
+        DEBUG_VALUE1_2 = 8'hF6,
+        DEBUG_VALUE1_3 = 8'hF7,
+        DEBUG_VALUE2_0 = 8'hF8,
+        DEBUG_VALUE2_1 = 8'hF9,
+        DEBUG_VALUE2_2 = 8'hFA,
+        DEBUG_VALUE2_3 = 8'hFB,
+        DEBUG_VALUE3_0 = 8'hFC,
+        DEBUG_VALUE3_1 = 8'hFD,
+        DEBUG_VALUE3_2 = 8'hFE,
+        DEBUG_VALUE3_3 = 8'hFF,
+    }
+}

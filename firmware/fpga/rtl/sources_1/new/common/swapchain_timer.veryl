@@ -1,0 +1,413 @@
+module swapchain_timer (
+    CLK: input clock,
+    UPDATE_SETTINGS_IN: input logic,
+    SYS_TIME: input logic<57>,
+    CYCLE: input logic<params::NumBanks, 16>,
+    FREQ_DIV: input logic<params::NumBanks, 16>,
+    IDX: output logic<16> [params::NumBanks],
+    UPDATE_SETTINGS_OUT: output logic,
+) {
+    enum state_t: logic {
+        IDLE,
+        LOAD,
+    }
+
+    #[allow(initial_assign)]
+    var update_settings: logic;
+    #[allow(initial_assign)]
+    var update_pending: logic;
+    #[allow(initial_assign)]
+    var state: state_t;
+    #[allow(initial_assign)]
+    var marker: logic;
+    #[allow(initial_assign)]
+    var period_prev: logic<48>;
+    #[allow(initial_assign)]
+    var marker_captured: logic;
+
+    var load_settings: logic;
+    var period: logic<48>;
+    var kick: logic;
+    var idx_dout_valid: logic [params::NumBanks];
+    var out_marker: logic [params::NumBanks];
+
+    initial {
+        update_settings = 1'b0;
+        update_pending = 1'b0;
+        state = state_t::IDLE;
+        marker = 1'b0;
+        period_prev = '0;
+        marker_captured = 1'b0;
+    }
+
+    assign load_settings = (state == state_t::IDLE) & (UPDATE_SETTINGS_IN | update_pending);
+
+    always_ff (CLK) {
+        if load_settings {
+            marker = ~marker;
+        }
+    }
+
+    assign period = SYS_TIME[56:9];
+    assign kick = period != period_prev;
+    always_ff (CLK) {
+        period_prev = period;
+    }
+
+    assign UPDATE_SETTINGS_OUT = update_settings;
+
+    for i in 0..params::NumBanks :gen_swapchain_timer_idx {
+        var freq_div: logic<16>;
+        var cycle: logic<17>;
+        var cnt_dout: logic<72>;
+        var idx_dout: logic<72>;
+        var cnt_marker: logic;
+        var cnt_dout_valid: logic;
+        #[allow(initial_assign)]
+        var cnt_req: logic;
+        var cnt_tready: logic;
+        var quo_held: logic<48>;
+        var marker_held: logic;
+        #[allow(initial_assign)]
+        var idx_req: logic;
+        var idx_tready: logic;
+        #[allow(initial_assign)]
+        var idx: logic<16>;
+
+        initial {
+            cnt_req = 1'b0;
+            idx_req = 1'b0;
+            idx = '0;
+        }
+
+        assign IDX[i] = idx;
+
+        always_ff (CLK) {
+            idx = if idx_dout_valid[i] ? idx_dout[15:0] : idx;
+            if load_settings {
+                freq_div = FREQ_DIV[i];
+                cycle = CYCLE[i] + 1;
+            }
+        }
+
+        always_ff (CLK) {
+            if kick {
+                cnt_req = 1'b1;
+            } else if cnt_req & cnt_tready {
+                cnt_req = 1'b0;
+            }
+        }
+
+        always_ff (CLK) {
+            if cnt_dout_valid {
+                quo_held = cnt_dout[71:24];
+                marker_held = cnt_marker;
+                idx_req = 1'b1;
+            } else if idx_req & idx_tready {
+                idx_req = 1'b0;
+            }
+        }
+
+        #[ifdef(AUTD3_NATIVE_SIM)]
+        inst div_cnt: div_48_24_model (
+            s_axis_dividend_tdata: period,
+            s_axis_dividend_tvalid: cnt_req,
+            s_axis_dividend_tuser: marker,
+            s_axis_dividend_tready: cnt_tready,
+            s_axis_divisor_tdata: {8'd0, freq_div},
+            s_axis_divisor_tvalid: 1'b1,
+            s_axis_divisor_tready: _,
+            aclk: CLK,
+            m_axis_dout_tdata: cnt_dout,
+            m_axis_dout_tuser: cnt_marker,
+            m_axis_dout_tvalid: cnt_dout_valid,
+        );
+        #[else]
+        inst div_cnt: $sv::div_48_24 (
+            s_axis_dividend_tdata: period,
+            s_axis_dividend_tvalid: cnt_req,
+            s_axis_dividend_tuser: marker,
+            s_axis_dividend_tready: cnt_tready,
+            s_axis_divisor_tdata: {8'd0, freq_div},
+            s_axis_divisor_tvalid: 1'b1,
+            s_axis_divisor_tready: _,
+            aclk: CLK,
+            m_axis_dout_tdata: cnt_dout,
+            m_axis_dout_tuser: cnt_marker,
+            m_axis_dout_tvalid: cnt_dout_valid,
+        );
+
+        #[ifdef(AUTD3_NATIVE_SIM)]
+        inst div_idx: div_48_24_model (
+            s_axis_dividend_tdata: quo_held,
+            s_axis_dividend_tvalid: idx_req,
+            s_axis_dividend_tuser: marker_held,
+            s_axis_dividend_tready: idx_tready,
+            s_axis_divisor_tdata: {7'd0, cycle},
+            s_axis_divisor_tvalid: 1'b1,
+            s_axis_divisor_tready: _,
+            aclk: CLK,
+            m_axis_dout_tdata: idx_dout,
+            m_axis_dout_tuser: out_marker[i],
+            m_axis_dout_tvalid: idx_dout_valid[i],
+        );
+        #[else]
+        inst div_idx: $sv::div_48_24 (
+            s_axis_dividend_tdata: quo_held,
+            s_axis_dividend_tvalid: idx_req,
+            s_axis_dividend_tuser: marker_held,
+            s_axis_dividend_tready: idx_tready,
+            s_axis_divisor_tdata: {7'd0, cycle},
+            s_axis_divisor_tvalid: 1'b1,
+            s_axis_divisor_tready: _,
+            aclk: CLK,
+            m_axis_dout_tdata: idx_dout,
+            m_axis_dout_tuser: out_marker[i],
+            m_axis_dout_tvalid: idx_dout_valid[i],
+        );
+    }
+
+    always_ff (CLK) {
+        case state {
+            state_t::IDLE: {
+                update_settings = 1'b0;
+                if UPDATE_SETTINGS_IN | update_pending {
+                    update_pending = 1'b0;
+                    state = state_t::LOAD;
+                }
+            }
+            state_t::LOAD: {
+                update_pending = update_pending | UPDATE_SETTINGS_IN;
+                if idx_dout_valid[0] && (out_marker[0] != marker_captured) {
+                    marker_captured = out_marker[0];
+                    update_settings = 1'b1;
+                    state = state_t::IDLE;
+                }
+            }
+            default: {
+                state = state_t::IDLE;
+            }
+        }
+    }
+}
+
+#[test(test_swapchain_timer)]
+module test_swapchain_timer {
+    const DivLatency: u32 = 50;
+
+    inst clk: $tb::clock_gen;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+    var update_settings: logic;
+    var cycle: logic<params::NumBanks, 16>;
+    var freq_div: logic<params::NumBanks, 16>;
+    var idx: logic<16> [params::NumBanks];
+    var idx_old: logic<16> [params::NumBanks];
+    var checked: u32 [params::NumBanks];
+    var max_cycles: u32;
+
+    inst dut: swapchain_timer (
+        CLK: clk,
+        UPDATE_SETTINGS_IN: update_settings,
+        SYS_TIME: sys_time,
+        CYCLE: cycle,
+        FREQ_DIV: freq_div,
+        IDX: idx,
+        UPDATE_SETTINGS_OUT: _,
+    );
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+    }
+
+    initial {
+        sys_time = 57'd1;
+        max_cycles = 200000;
+        update_settings = 1'b0;
+        cycle[0] = 256 - 1;
+        freq_div[0] = 1;
+        cycle[1] = 100 - 1;
+        freq_div[1] = 3;
+
+        for _w in 0..max_cycles {
+            if sys_time >= 2 * DivLatency {
+                break;
+            }
+            clk.next(1);
+        }
+
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+
+        clk.next(307);
+
+        idx_old[0] = idx[0];
+        idx_old[1] = idx[1];
+        checked[0] = 0;
+        checked[1] = 0;
+        for _c in 0..max_cycles {
+            clk.next(1);
+            for b in 0..2 {
+                if checked[b] <: cycle[b] + 10 && idx[b] != idx_old[b] {
+                    idx_old[b] = idx[b];
+                    $assert(idx[b] == ((sys_time - 2 * DivLatency - 2) / 512 / freq_div[b]) % (cycle[b] + 1));
+                    checked[b] = checked[b] + 1;
+                }
+            }
+            if checked[0] == cycle[0] + 10 && checked[1] == cycle[1] + 10 {
+                break;
+            }
+        }
+        $assert(checked[0] == cycle[0] + 10);
+        $assert(checked[1] == cycle[1] + 10);
+
+        $finish();
+    }
+}
+
+#[test(test_swapchain_timer_normal)]
+module test_swapchain_timer_normal {
+    const DivLatency: u32 = 58;
+
+    inst clk: $tb::clock_gen;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+    var update_settings: logic;
+    var cycle: logic<params::NumBanks, 16>;
+    var freq_div: logic<params::NumBanks, 16>;
+    var idx: logic<16> [params::NumBanks];
+    var max_cycles: u32;
+
+    inst dut: swapchain_timer (
+        CLK: clk,
+        UPDATE_SETTINGS_IN: update_settings,
+        SYS_TIME: sys_time,
+        CYCLE: cycle,
+        FREQ_DIV: freq_div,
+        IDX: idx,
+        UPDATE_SETTINGS_OUT: _,
+    );
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+    }
+
+    initial {
+        sys_time = 57'd1;
+        max_cycles = 10000;
+        cycle[0] = 0;
+        freq_div[0] = 1;
+        cycle[1] = 0;
+        freq_div[1] = 3;
+        update_settings = 1'b0;
+
+        for _w in 0..max_cycles {
+            if sys_time >= 2 * DivLatency {
+                break;
+            }
+            clk.next(1);
+        }
+
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+
+        clk.next(307);
+
+        for _c in 0..max_cycles {
+            clk.next(1);
+            $assert(idx[0] == 16'd0);
+            $assert(idx[1] == 16'd0);
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_swapchain_timer_pending)]
+module test_swapchain_timer_pending {
+    const DivLatency: u32 = 51;
+    const KickPeriod: u32 = 512;
+    const TotalLatency: u32 = 1 + KickPeriod + 2 * DivLatency + 8 + 1;
+
+    inst clk: $tb::clock_gen;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+    #[allow(initial_assign)]
+    var out_cnt: u32;
+    var update_settings: logic;
+    var update_settings_out: logic;
+    var cycle: logic<params::NumBanks, 16>;
+    var freq_div: logic<params::NumBanks, 16>;
+
+    inst dut: swapchain_timer (
+        CLK: clk,
+        UPDATE_SETTINGS_IN: update_settings,
+        SYS_TIME: sys_time,
+        CYCLE: cycle,
+        FREQ_DIV: freq_div,
+        IDX: _,
+        UPDATE_SETTINGS_OUT: update_settings_out,
+    );
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+        if update_settings_out {
+            out_cnt = out_cnt + 1;
+        }
+    }
+
+    initial {
+        sys_time = 57'd1;
+        out_cnt = 0;
+        update_settings = 1'b0;
+        cycle[0] = 10 - 1;
+        freq_div[0] = 1;
+        cycle[1] = 10 - 1;
+        freq_div[1] = 1;
+
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+        clk.next(4 * TotalLatency);
+        $assert(out_cnt == 1);
+
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+        clk.next(20);
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+        clk.next(4 * TotalLatency);
+        $assert(out_cnt == 3);
+
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+        clk.next(10);
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+        clk.next(10);
+        clk.next(1);
+        update_settings = 1'b1;
+        clk.next(1);
+        update_settings = 1'b0;
+        clk.next(6 * TotalLatency);
+        $assert(out_cnt == 5);
+
+        $finish();
+    }
+}

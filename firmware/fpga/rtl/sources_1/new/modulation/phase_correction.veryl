@@ -1,0 +1,94 @@
+module phase_correction #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    PHASE_CORR_BUS: modport phase_corr_bus_if::out_port,
+    DIN_VALID: input logic,
+    PHASE_IN: input logic<8>,
+    PHASE_OUT: output logic<8>,
+) {
+    enum state_t: logic<3> {
+        IDLE,
+        WAIT_BRAM_0,
+        WAIT_BRAM_1,
+        WAIT_ADD_0,
+        WAIT_ADD_1,
+        RUN,
+    }
+
+    var addr: logic<8>;
+    var dout: logic<8>;
+    var phase_in: logic<8>;
+    var phase_out: logic<8>;
+
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    initial {
+        state = state_t::IDLE;
+    }
+
+    inst phase_in_fifo: delay_fifo #(
+        WIDTH: 8,
+        DEPTH: 3,
+    ) (
+        CLK,
+        DIN: PHASE_IN,
+        DOUT: phase_in,
+    );
+
+    inst phase_out_fifo: delay_fifo #(
+        WIDTH: 8,
+        DEPTH: 1,
+    ) (
+        CLK,
+        DIN: phase_out,
+        DOUT: PHASE_OUT,
+    );
+
+    inst addsub_0: addsub #(
+        WIDTH: 8,
+    ) (
+        CLK,
+        A: phase_in,
+        B: dout,
+        ADD: 1'b1,
+        S: phase_out,
+    );
+
+    assign PHASE_CORR_BUS.IDX = addr;
+    assign PHASE_CORR_BUS.RD_EN = state != state_t::IDLE;
+    assign dout = PHASE_CORR_BUS.VALUE;
+
+    always_ff (CLK) {
+        case state {
+            state_t::IDLE: {
+                if DIN_VALID {
+                    addr = 0;
+                    state = state_t::WAIT_BRAM_0;
+                }
+            }
+            state_t::WAIT_BRAM_0: {
+                addr = addr + 1;
+                state = state_t::WAIT_BRAM_1;
+            }
+            state_t::WAIT_BRAM_1: {
+                addr = addr + 1;
+                state = state_t::WAIT_ADD_0;
+            }
+            state_t::WAIT_ADD_0: {
+                addr = addr + 1;
+                state = state_t::WAIT_ADD_1;
+            }
+            state_t::WAIT_ADD_1: {
+                addr = addr + 1;
+                state = state_t::RUN;
+            }
+            state_t::RUN: {
+                addr = addr + 1;
+                state = if addr == DEPTH - 1 + 4 ? state_t::IDLE : state;
+            }
+            default: {}
+        }
+    }
+}

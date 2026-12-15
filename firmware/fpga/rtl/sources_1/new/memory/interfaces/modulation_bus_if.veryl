@@ -1,0 +1,20 @@
+interface modulation_bus_if {
+    var IDX: logic<16>;
+    var VALUE: logic<8>;
+    var BANK: logic;
+    var RD_EN: logic;
+
+    modport in_port {
+        IDX: input,
+        VALUE: output,
+        BANK: input,
+        RD_EN: input,
+    }
+
+    modport out_port {
+        IDX: output,
+        VALUE: input,
+        BANK: output,
+        RD_EN: output,
+    }
+}

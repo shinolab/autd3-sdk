@@ -1,0 +1,2142 @@
+module memory (
+    CLK: input 'sys clock,
+    MEM_BUS: modport 'bus memory_bus_if::bram_port,
+    CNT_BUS: modport 'sys cnt_bus_if::in_port,
+    PHASE_CORR_BUS: modport 'sys phase_corr_bus_if::in_port,
+    OUTPUT_MASK_BUS: modport 'sys output_mask_bus_if::in_port,
+    MOD_BUS: modport 'sys modulation_bus_if::in_port,
+    EMISSION_BUS: modport 'sys emission_bus_if::in_port,
+    PWE_TABLE_BUS: modport 'sys pwe_table_bus_if::in_port,
+    FLASH_BUS: modport 'sys flash_bus_if::host_port,
+    CPU_WATCHDOG_FIRED: output 'sys logic,
+    SYNC_PS_SETTINGS: output 'sys settings::sync_ps_settings_t,
+    SYNC_PS_STATUS: input 'sys settings::sync_ps_status_t,
+    SYNC_TDC_CLK: input 'tdc clock,
+    SYNC_TDC_CTL: output 'sys settings::sync_tdc_ctl_t,
+    SYNC_TDC_STATUS: input 'tdc settings::sync_tdc_status_t,
+) {
+    const FlashBufSelect: logic<8> = params::BRAM_SELECT::FLASH_BUF;
+    const ModSelect: logic<8> = params::BRAM_SELECT::MOD;
+    const EmissionSelect: logic<8> = params::BRAM_SELECT::EMISSION;
+
+    var bus_clk: 'bus clock;
+    var en: 'bus logic;
+    var we: 'bus logic;
+    var addr: 'bus logic<16>;
+    var select: 'bus logic<8>;
+    var data_out: 'bus logic<16>;
+    var ctl_dout: 'bus logic<16>;
+    var flash_dout: 'bus logic<16>;
+    var watchdog_dout: 'bus logic<16>;
+    var sync_ps_dout: 'bus logic<16>;
+    var pwe_table_dout: 'sys logic<16>;
+    var mod_value: 'sys logic<8> [params::NumBanks];
+    var emission_value: 'sys logic<64> [params::NumBanks];
+
+    enum rd_sel_t: logic<2> {
+        CTL,
+        FLASH,
+        WATCHDOG,
+        SYNC_PS,
+    }
+
+    #[allow(initial_assign)]
+    var rd_sel: 'bus rd_sel_t;
+
+    #[sv("IOB = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var cs_n_iob: 'bus logic;
+    #[sv("IOB = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var we_n_iob: 'bus logic;
+    #[sv("IOB = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var addr_iob: 'bus logic<16>;
+    #[sv("IOB = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var data_iob: 'bus logic<16>;
+
+    #[allow(initial_assign)]
+    var en_q: 'bus logic;
+    #[allow(initial_assign)]
+    var we_q: 'bus logic;
+    #[allow(initial_assign)]
+    var addr_q: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var data_q: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var we_done: 'bus logic;
+
+    #[allow(initial_assign)]
+    var mod_mem_wr_bank: 'bus logic;
+    #[allow(initial_assign)]
+    var mod_mem_wr_page: 'bus logic;
+    #[allow(initial_assign)]
+    var pattern_mem_wr_bank: 'bus logic;
+    #[allow(initial_assign)]
+    var pattern_mem_wr_page: 'bus logic<4>;
+
+    initial {
+        rd_sel = rd_sel_t::CTL;
+        cs_n_iob = 1'b1;
+        we_n_iob = 1'b1;
+        addr_iob = '0;
+        data_iob = '0;
+        en_q = 1'b0;
+        we_q = 1'b0;
+        addr_q = '0;
+        data_q = '0;
+        we_done = 1'b0;
+        mod_mem_wr_bank = 1'b0;
+        mod_mem_wr_page = 1'b0;
+        pattern_mem_wr_bank = 1'b0;
+        pattern_mem_wr_page = '0;
+    }
+
+    assign bus_clk = MEM_BUS.BUS_CLK;
+
+    always_ff (bus_clk) {
+        cs_n_iob = MEM_BUS.CS_N;
+        we_n_iob = MEM_BUS.WE_N;
+        addr_iob = MEM_BUS.BRAM_ADDR;
+        data_iob = MEM_BUS.DATA_IN;
+        en_q = ~cs_n_iob;
+        we_q = ~we_n_iob;
+        addr_q = addr_iob;
+        data_q = data_iob;
+        we_done = (we_done | we) & ~we_n_iob;
+    }
+
+    assign we = en_q & we_q & ~we_n_iob & ~we_done;
+    assign en = if we ? en_q : ~cs_n_iob;
+    assign addr = if we ? addr_q : addr_iob;
+    assign select = addr[15:8];
+    assign MEM_BUS.DATA_OUT = data_out;
+
+    always_comb {
+        case rd_sel {
+            rd_sel_t::FLASH: data_out = flash_dout;
+            rd_sel_t::WATCHDOG: data_out = watchdog_dout;
+            rd_sel_t::SYNC_PS: data_out = sync_ps_dout;
+            default: data_out = ctl_dout;
+        }
+    }
+
+    var ctl_en: 'bus logic;
+    var phase_corr_en: 'bus logic;
+    var output_mask_en: 'bus logic;
+    var flash_reg_en: 'bus logic;
+    var flash_buf_en: 'bus logic;
+    var pwe_table_en: 'bus logic;
+    var watchdog_en: 'bus logic;
+    var sync_ps_en: 'bus logic;
+    var mod_en: 'bus logic [params::NumBanks];
+    var mod_rd_en: 'sys logic [params::NumBanks];
+    var emission_en: 'bus logic [params::NumBanks];
+    var emission_rd_en: 'sys logic [params::NumBanks];
+
+    assign ctl_en = (select == params::BRAM_SELECT::CONTROLLER) & en;
+    assign phase_corr_en = (select == params::BRAM_SELECT::PHASE_CORR) & en;
+    assign output_mask_en = (select == params::BRAM_SELECT::OUTPUT_MASK) & en;
+    assign flash_reg_en = (select == params::BRAM_SELECT::FLASH) & en;
+    assign flash_buf_en = (select[7:1] == FlashBufSelect[7:1]) & en;
+    assign pwe_table_en = (select == params::BRAM_SELECT::PWE_TABLE) & en;
+    assign watchdog_en = (select == params::BRAM_SELECT::WATCHDOG) & en;
+    assign sync_ps_en = (select == params::BRAM_SELECT::SYNC_PS) & en;
+    for i in 0..params::NumBanks :gen_bank_en {
+        assign mod_en[i] = (select[7:6] == ModSelect[7:6]) & en & (mod_mem_wr_bank == i);
+        assign mod_rd_en[i] = MOD_BUS.RD_EN & (MOD_BUS.BANK == i);
+        assign emission_en[i] = (select[7:6] == EmissionSelect[7:6]) & en & (pattern_mem_wr_bank == i);
+        assign emission_rd_en[i] = EMISSION_BUS.RD_EN & (EMISSION_BUS.BANK == i);
+    }
+
+    always_ff (bus_clk) {
+        if flash_reg_en {
+            rd_sel = rd_sel_t::FLASH;
+        } else if watchdog_en {
+            rd_sel = rd_sel_t::WATCHDOG;
+        } else if sync_ps_en {
+            rd_sel = rd_sel_t::SYNC_PS;
+        } else if ctl_en {
+            rd_sel = rd_sel_t::CTL;
+        }
+    }
+
+    always_ff (bus_clk) {
+        if we & ctl_en {
+            case addr[7:0] {
+                params::ADDR::MOD_MEM_WR_BANK: mod_mem_wr_bank = data_q[0];
+                params::ADDR::MOD_MEM_WR_PAGE: mod_mem_wr_page = data_q[0];
+                params::ADDR::PATTERN_MEM_WR_BANK: pattern_mem_wr_bank = data_q[0];
+                params::ADDR::PATTERN_MEM_WR_PAGE: pattern_mem_wr_page = data_q[3:0];
+                default: {}
+            }
+        }
+    }
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    unsafe (cdc) {
+        inst ctl_bram: bram_tdp_model #(
+            ADDR_A: 8,
+            WIDTH_B: 16,
+            ADDR_B: 8,
+            REG_A: 1,
+        ) (
+            clka: bus_clk,
+            ena: ctl_en,
+            wea: we,
+            addra: addr[7:0],
+            dina: data_q,
+            douta: ctl_dout,
+            clkb: CLK,
+            enb: 1'b1,
+            web: CNT_BUS.WE,
+            addrb: CNT_BUS.ADDR,
+            dinb: CNT_BUS.DIN,
+            doutb: CNT_BUS.DOUT,
+        );
+    }
+    #[else]
+    unsafe (cdc) {
+        inst ctl_bram: $sv::BRAM_CONTROLLER (
+            clka: bus_clk,
+            ena: ctl_en,
+            wea: we,
+            addra: addr[7:0],
+            dina: data_q,
+            douta: ctl_dout,
+            clkb: CLK,
+            web: CNT_BUS.WE,
+            addrb: CNT_BUS.ADDR,
+            dinb: CNT_BUS.DIN,
+            doutb: CNT_BUS.DOUT,
+        );
+    }
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    unsafe (cdc) {
+        inst phase_corr_bram: bram_tdp_model #(
+            ADDR_A: 7,
+            WIDTH_B: 8,
+            ADDR_B: 8,
+        ) (
+            clka: bus_clk,
+            ena: phase_corr_en,
+            wea: we,
+            addra: addr[6:0],
+            dina: data_q,
+            douta: _,
+            clkb: CLK,
+            enb: PHASE_CORR_BUS.RD_EN,
+            web: 1'b0,
+            addrb: PHASE_CORR_BUS.IDX,
+            dinb: 8'd0,
+            doutb: PHASE_CORR_BUS.VALUE,
+        );
+    }
+    #[else]
+    unsafe (cdc) {
+        inst phase_corr_bram: $sv::BRAM_PHASE_CORR (
+            clka: bus_clk,
+            ena: phase_corr_en,
+            wea: we,
+            addra: addr[6:0],
+            dina: data_q,
+            douta: _,
+            clkb: CLK,
+            enb: PHASE_CORR_BUS.RD_EN,
+            web: 1'b0,
+            dinb: '0,
+            addrb: PHASE_CORR_BUS.IDX,
+            doutb: PHASE_CORR_BUS.VALUE,
+        );
+    }
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    unsafe (cdc) {
+        inst output_mask_bram: bram_tdp_model #(
+            ADDR_A: 5,
+            WIDTH_B: 256,
+            ADDR_B: 1,
+            INIT: 16'hFFFF,
+        ) (
+            clka: bus_clk,
+            ena: output_mask_en,
+            wea: we,
+            addra: addr[4:0],
+            dina: data_q,
+            douta: _,
+            clkb: CLK,
+            enb: OUTPUT_MASK_BUS.RD_EN,
+            web: 1'b0,
+            addrb: 1'b0,
+            dinb: 256'd0,
+            doutb: OUTPUT_MASK_BUS.VALUE,
+        );
+    }
+    #[else]
+    unsafe (cdc) {
+        inst output_mask_bram: $sv::BRAM_OUTPUT_MASK (
+            clka: bus_clk,
+            ena: output_mask_en,
+            wea: we,
+            addra: addr[4:0],
+            dina: data_q,
+            douta: _,
+            clkb: CLK,
+            enb: OUTPUT_MASK_BUS.RD_EN,
+            web: 1'b0,
+            dinb: '0,
+            addrb: 1'b0,
+            doutb: OUTPUT_MASK_BUS.VALUE,
+        );
+    }
+
+    unsafe (cdc) {
+        inst flash_host_0: flash_host (
+            BUS_CLK: bus_clk,
+            CLK,
+            REG_EN: flash_reg_en,
+            BUF_EN: flash_buf_en,
+            WE: we,
+            ADDR: addr[8:0],
+            DATA_IN: data_q,
+            DATA_OUT: flash_dout,
+            FLASH_BUS,
+        );
+    }
+
+    assign PWE_TABLE_BUS.VALUE = pwe_table_dout[8:0];
+
+    #[ifdef(AUTD3_NATIVE_SIM)]
+    unsafe (cdc) {
+        inst pwe_table_bram: bram_tdp_model #(
+            ADDR_A: 8,
+            WIDTH_B: 16,
+            ADDR_B: 8,
+            MEM_FILE: "rtl/sim_1/new/ip_model/asin.mem",
+        ) (
+            clka: bus_clk,
+            ena: pwe_table_en,
+            wea: we,
+            addra: addr[7:0],
+            dina: data_q,
+            douta: _,
+            clkb: CLK,
+            enb: PWE_TABLE_BUS.RD_EN,
+            web: 1'b0,
+            addrb: PWE_TABLE_BUS.IDX,
+            dinb: 16'd0,
+            doutb: pwe_table_dout,
+        );
+    }
+    #[else]
+    unsafe (cdc) {
+        inst pwe_table_bram: $sv::BRAM_PWE_TABLE (
+            clka: bus_clk,
+            ena: pwe_table_en,
+            wea: we,
+            addra: addr[7:0],
+            dina: data_q,
+            douta: _,
+            clkb: CLK,
+            enb: PWE_TABLE_BUS.RD_EN,
+            web: 1'b0,
+            dinb: '0,
+            addrb: PWE_TABLE_BUS.IDX,
+            doutb: pwe_table_dout,
+        );
+    }
+
+    unsafe (cdc) {
+        inst cpu_watchdog_0: cpu_watchdog (
+            BUS_CLK: bus_clk,
+            CLK,
+            EN: watchdog_en,
+            WE: we,
+            ADDR: addr[7:0],
+            DATA_IN: data_q,
+            DATA_OUT: watchdog_dout,
+            FIRED: CPU_WATCHDOG_FIRED,
+        );
+    }
+
+    unsafe (cdc) {
+        inst sync_ps_regs_0: sync_ps_regs (
+            BUS_CLK: bus_clk,
+            CLK,
+            EN: sync_ps_en,
+            WE: we,
+            ADDR: addr[7:0],
+            DATA_IN: data_q,
+            DATA_OUT: sync_ps_dout,
+            SETTINGS: SYNC_PS_SETTINGS,
+            STATUS: SYNC_PS_STATUS,
+            TDC_CLK: SYNC_TDC_CLK,
+            TDC_CTL: SYNC_TDC_CTL,
+            TDC_STATUS: SYNC_TDC_STATUS,
+        );
+    }
+
+    assign MOD_BUS.VALUE = mod_value[MOD_BUS.BANK];
+    for i in 0..params::NumBanks :gen_mod_bram {
+        #[ifdef(AUTD3_NATIVE_SIM)]
+        unsafe (cdc) {
+            inst mod_bram: bram_tdp_model #(
+                ADDR_A: 15,
+                WIDTH_B: 8,
+                ADDR_B: 16,
+                INIT: 16'h00FF,
+            ) (
+                clka: bus_clk,
+                ena: mod_en[i],
+                wea: we,
+                addra: {mod_mem_wr_page, addr[13:0]},
+                dina: data_q,
+                douta: _,
+                clkb: CLK,
+                enb: mod_rd_en[i],
+                web: 1'b0,
+                addrb: MOD_BUS.IDX,
+                dinb: 8'd0,
+                doutb: mod_value[i],
+            );
+        }
+        #[else]
+        unsafe (cdc) {
+            inst mod_bram: $sv::BRAM_MOD (
+                clka: bus_clk,
+                ena: mod_en[i],
+                wea: we,
+                addra: {mod_mem_wr_page, addr[13:0]},
+                dina: data_q,
+                douta: _,
+                clkb: CLK,
+                enb: mod_rd_en[i],
+                web: '0,
+                addrb: MOD_BUS.IDX,
+                dinb: '0,
+                doutb: mod_value[i],
+            );
+        }
+    }
+
+    assign EMISSION_BUS.VALUE = emission_value[EMISSION_BUS.BANK];
+    for i in 0..params::NumBanks :gen_emission_bram {
+        unsafe (cdc) {
+            inst emission_bram: bram_emission (
+                clka: bus_clk,
+                ena: emission_en[i],
+                wea: we,
+                addra: {pattern_mem_wr_page, addr[13:0]},
+                dina: data_q,
+                clkb: CLK,
+                enb: emission_rd_en[i],
+                addrb: EMISSION_BUS.ADDR,
+                doutb: emission_value[i],
+            );
+        }
+    }
+}
+
+#[test(test_mem_cnt)]
+module test_mem_cnt {
+    const SIZE: u32 = 256;
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u16>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var buffer: logic<16> [SIZE];
+    var size_v: u32;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    initial {
+        size_v = SIZE;
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+
+        clk.start(4000000);
+        clk.next(11);
+
+        for i in 0..size_v {
+            buffer[i] = rnd.get();
+        }
+
+        for i in 0..size_v {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::CONTROLLER, i[7:0]};
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = buffer[i];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+
+        for i in 0..size_v + 3 {
+            clk.next(1);
+            cnt_bus.ADDR = (i % SIZE) as 8;
+            if i >= 3 {
+                $assert(cnt_bus.DOUT == buffer[(i - 2) % SIZE]);
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_mem_emission_foci)]
+module test_mem_emission_foci {
+    const SIZE: u32 = 65536;
+    const WQ: u32 = 2 * (SIZE * 4 + SIZE / 4096 + 4);
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u32>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var wq_addr: logic<16> [WQ];
+    var wq_data: logic<16> [WQ];
+    var wq_n: u32;
+    var x_buf: logic<18> [2, SIZE];
+    var y_buf: logic<18> [2, SIZE];
+    var z_buf: logic<18> [2, SIZE];
+    var io_buf: logic<8> [2, SIZE];
+    var size_v: u32;
+    var page: logic<4>;
+    var a: u32;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        wq_n = 0;
+        size_v = SIZE;
+
+        clk.start(40000000);
+        clk.next(11);
+
+        for s in 0..2 {
+            for i in 0..size_v {
+                x_buf[s][i] = rnd.get_range(0, 'h1FFFF) as 18;
+                y_buf[s][i] = rnd.get_range(0, 'h1FFFF) as 18;
+                z_buf[s][i] = rnd.get_range(0, 'h1FFFF) as 18;
+                io_buf[s][i] = rnd.get_range(0, 255) as 8;
+            }
+            page = 4'd0;
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MEM_WR_BANK};
+            wq_data[wq_n] = {15'h000, s[0]};
+            wq_n = wq_n + 1;
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MEM_WR_PAGE};
+            wq_data[wq_n] = {12'h000, page};
+            wq_n = wq_n + 1;
+            for i in 0..size_v {
+                a = 4 * i;
+                wq_addr[wq_n] = {params::BRAM_SELECT::EMISSION, 8'h00} | {2'b00, a[13:0]};
+                wq_data[wq_n] = x_buf[s][i][15:0];
+                wq_addr[wq_n + 1] = {params::BRAM_SELECT::EMISSION, 8'h00} | {2'b00, a[13:0] + 14'd1};
+                wq_data[wq_n + 1] = {y_buf[s][i][13:0], x_buf[s][i][17:16]};
+                wq_addr[wq_n + 2] = {params::BRAM_SELECT::EMISSION, 8'h00} | {2'b00, a[13:0] + 14'd2};
+                wq_data[wq_n + 2] = {z_buf[s][i][11:0], y_buf[s][i][17:14]};
+                wq_addr[wq_n + 3] = {params::BRAM_SELECT::EMISSION, 8'h00} | {2'b00, a[13:0] + 14'd3};
+                wq_data[wq_n + 3] = {2'd0, io_buf[s][i], z_buf[s][i][17:12]};
+                wq_n = wq_n + 4;
+                if i % 4096 == 4095 {
+                    page = page + 4'd1;
+                    wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MEM_WR_PAGE};
+                    wq_data[wq_n] = {12'h000, page};
+                    wq_n = wq_n + 1;
+                }
+            }
+        }
+
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+
+        emission_bus.RD_EN = 1'b1;
+        for s in 0..2 {
+            emission_bus.BANK = s[0];
+            for i in 0..size_v + 3 {
+                clk.next(1);
+                emission_bus.ADDR = (i % SIZE) as 16;
+                if i >= 3 {
+                    $assert(emission_bus.VALUE[17:0] == x_buf[s][(i - 2) % SIZE]);
+                    $assert(emission_bus.VALUE[35:18] == y_buf[s][(i - 2) % SIZE]);
+                    $assert(emission_bus.VALUE[53:36] == z_buf[s][(i - 2) % SIZE]);
+                    $assert(emission_bus.VALUE[61:54] == io_buf[s][(i - 2) % SIZE]);
+                }
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_mem_emission_raw)]
+module test_mem_emission_raw {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 1024;
+    const WQ: u32 = 2 * (SIZE * DEPTH + SIZE / 64 + 4);
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u32>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var wq_addr: logic<16> [WQ];
+    var wq_data: logic<16> [WQ];
+    var wq_n: u32;
+    var phase_buf: logic<8> [2, SIZE, DEPTH];
+    var intensity_buf: logic<8> [2, SIZE, DEPTH];
+    var size_v: u32;
+    var depth_v: u32;
+    var offset: logic<6>;
+    var page: logic<4>;
+    var cur: u32;
+    var word: logic<16>;
+    var a8: logic<8>;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        wq_n = 0;
+        size_v = SIZE;
+        depth_v = DEPTH;
+
+        clk.start(40000000);
+        clk.next(11);
+
+        for s in 0..2 {
+            for j in 0..size_v {
+                for i in 0..depth_v {
+                    phase_buf[s][j][i] = rnd.get_range(0, 255) as 8;
+                    intensity_buf[s][j][i] = rnd.get_range(0, 255) as 8;
+                }
+            }
+            offset = 6'd0;
+            page = 4'd0;
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MEM_WR_BANK};
+            wq_data[wq_n] = {15'h000, s[0]};
+            wq_n = wq_n + 1;
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MEM_WR_PAGE};
+            wq_data[wq_n] = {12'h000, page};
+            wq_n = wq_n + 1;
+            for j in 0..size_v {
+                for i in 0..depth_v {
+                    wq_addr[wq_n] = {params::BRAM_SELECT::EMISSION, 8'h00} | {2'b00, offset, i[7:0]};
+                    wq_data[wq_n] = {intensity_buf[s][j][i], phase_buf[s][j][i]};
+                    wq_n = wq_n + 1;
+                }
+                if offset == 6'd63 {
+                    page = page + 4'd1;
+                    wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::PATTERN_MEM_WR_PAGE};
+                    wq_data[wq_n] = {12'h000, page};
+                    wq_n = wq_n + 1;
+                    offset = 6'd0;
+                } else {
+                    offset = offset + 6'd1;
+                }
+            }
+        }
+
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+
+        emission_bus.RD_EN = 1'b1;
+        for s in 0..2 {
+            emission_bus.BANK = s[0];
+            for j in 0..size_v {
+                for i in 0..depth_v + 3 {
+                    clk.next(1);
+                    a8 = (i % DEPTH) as 8;
+                    emission_bus.ADDR = {j[9:0], a8[7:2]};
+                    if i >= 3 {
+                        cur = (i - 2) % DEPTH;
+                        word = case cur % 4 {
+                            0: emission_bus.VALUE[15:0],
+                            1: emission_bus.VALUE[31:16],
+                            2: emission_bus.VALUE[47:32],
+                            default: emission_bus.VALUE[63:48],
+                        };
+                        $assert(word[7:0] == phase_buf[s][j][cur]);
+                        $assert(word[15:8] == intensity_buf[s][j][cur]);
+                    }
+                }
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_mem_mod)]
+module test_mem_mod {
+    const SIZE: u32 = 65536;
+    const WQ: u32 = 2 * (SIZE / 2 + 8);
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u32>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var wq_addr: logic<16> [WQ];
+    var wq_data: logic<16> [WQ];
+    var wq_n: u32;
+    var mod_buf: logic<8> [2, SIZE];
+    var size_v: u32;
+    var page: logic;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        wq_n = 0;
+        size_v = SIZE;
+
+        clk.start(40000000);
+        clk.next(11);
+
+        for s in 0..2 {
+            for i in 0..size_v {
+                mod_buf[s][i] = rnd.get_range(0, 255) as 8;
+            }
+            page = 1'b0;
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_MEM_WR_BANK};
+            wq_data[wq_n] = {15'h000, s[0]};
+            wq_n = wq_n + 1;
+            wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_MEM_WR_PAGE};
+            wq_data[wq_n] = {15'h000, page};
+            wq_n = wq_n + 1;
+            for i in 0..size_v / 2 {
+                wq_addr[wq_n] = {params::BRAM_SELECT::MOD, 8'h00} | {2'b00, i[13:0]};
+                wq_data[wq_n] = {mod_buf[s][2 * i + 1], mod_buf[s][2 * i]};
+                wq_n = wq_n + 1;
+                if i % 16384 == 16383 {
+                    page = page + 1'b1;
+                    wq_addr[wq_n] = {params::BRAM_SELECT::CONTROLLER, params::ADDR::MOD_MEM_WR_PAGE};
+                    wq_data[wq_n] = {15'h000, page};
+                    wq_n = wq_n + 1;
+                }
+            }
+        }
+
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+
+        mod_bus.RD_EN = 1'b1;
+        for s in 0..2 {
+            mod_bus.BANK = s[0];
+            for i in 0..size_v + 3 {
+                clk.next(1);
+                mod_bus.IDX = (i % SIZE) as 16;
+                if i >= 3 {
+                    $assert(mod_bus.VALUE == mod_buf[s][(i - 2) % SIZE]);
+                }
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_mem_pwe_table)]
+module test_mem_pwe_table {
+    const SIZE: u32 = 256;
+    const WQ: u32 = SIZE;
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u32>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var wq_addr: logic<16> [WQ];
+    var wq_data: logic<16> [WQ];
+    var wq_n: u32;
+    var asin_mem: logic<16> [SIZE];
+    var buffer: logic<9> [SIZE];
+    var size_v: u32;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        wq_n = 0;
+        size_v = SIZE;
+        $readmemh("rtl/sim_1/new/ip_model/asin.mem", asin_mem);
+
+        clk.start(40000000);
+        clk.next(11);
+
+        pwe_table_bus.RD_EN = 1'b1;
+        for i in 0..size_v + 3 {
+            clk.next(1);
+            pwe_table_bus.IDX = (i % SIZE) as 8;
+            if i >= 3 {
+                $assert(pwe_table_bus.VALUE == asin_mem[(i - 2) % SIZE][8:0]);
+            }
+        }
+
+        for i in 0..size_v {
+            buffer[i] = rnd.get_range(0, 511) as 9;
+            wq_addr[wq_n] = {params::BRAM_SELECT::PWE_TABLE, i[7:0]};
+            wq_data[wq_n] = {7'd0, buffer[i]};
+            wq_n = wq_n + 1;
+        }
+
+        for w in 0..wq_n {
+            bus.next(1);
+            mem_bus.BRAM_ADDR = wq_addr[w];
+            mem_bus.CS_N = 1'b0;
+            mem_bus.DATA_IN = wq_data[w];
+            bus.next(1);
+            mem_bus.WE_N = 1'b0;
+            bus.next(2);
+            mem_bus.WE_N = 1'b1;
+            bus.next(3);
+        }
+        wq_n = 0;
+
+        for i in 0..size_v + 3 {
+            clk.next(1);
+            pwe_table_bus.IDX = (i % SIZE) as 8;
+            if i >= 3 {
+                $assert(pwe_table_bus.VALUE == buffer[(i - 2) % SIZE]);
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_sync_ps_regs)]
+module test_sync_ps_regs {
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var value: logic<16>;
+    var ps_settings: settings::sync_ps_settings_t;
+    #[allow(initial_assign)]
+    var updates: u32;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: ps_settings,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    always_ff (clk) {
+        if ps_settings.UPDATE {
+            updates = updates + 1;
+        }
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        updates = 0;
+
+        clk.start(40000000);
+        clk.next(11);
+        clk.next(16);
+        $assert(ps_settings.ENABLE == 1'b1);
+        $assert(ps_settings.KP == 16'd64);
+        $assert(ps_settings.KI == 16'd1024);
+        $assert(ps_settings.KF == 16'd4096);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0001);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::KI};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd1024);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::KP};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'd11;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::KI};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'd22;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::KF};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'hFFFF;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        clk.next(8);
+        $assert(ps_settings.ENABLE == 1'b1);
+        $assert(ps_settings.KP == 16'd11);
+        $assert(ps_settings.KI == 16'd22);
+        $assert(ps_settings.KF == 16'hFFFF);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::KP};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd11);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::KF};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'hFFFF);
+        updates = 0;
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'hFFFE;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        clk.next(8);
+        $assert(ps_settings.ENABLE == 1'b0);
+        $assert(updates == 1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0000);
+        updates = 0;
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0003;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        clk.next(8);
+        $assert(ps_settings.ENABLE == 1'b1);
+        $assert(updates == 1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0001);
+        updates = 0;
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0003;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0000;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, 8'h0B};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0000;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        clk.next(8);
+        $assert(updates == 0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, 8'h0B};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0000);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0001);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::WATCHDOG, 8'h00} | {8'h00, params::ADDR_WATCHDOG::STATE};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::CTL};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0001);
+
+        $finish();
+    }
+}
+
+#[test(test_sync_ps_stats)]
+module test_sync_ps_stats {
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var value: logic<16>;
+    var status: settings::sync_ps_status_t;
+    var busy: logic;
+    var wait_limit: u32;
+    var n20: u32;
+    var n65540: u32;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst dut: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: status,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        pwe_table_bus.RD_EN = 1'b0;
+        pwe_table_bus.IDX = '0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        status.EDGE = 1'b0;
+        status.FINE = 1'b0;
+        status.EDGE_DIFF = '0;
+        status.RATE = '0;
+        wait_limit = 64;
+        n20 = 20;
+        n65540 = 65540;
+
+        clk.start(40000000);
+        clk.next(11);
+        clk.next(16);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'h0000);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd32767);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd32768);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        clk.next(1);
+        status.FINE = 1'b1;
+        clk.next(1);
+        status.RATE = 16'sd100;
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0002;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd32767);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd32768);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        for i in 0..n20 {
+            clk.next(1);
+            status.RATE = 16'sd100 + (i as 16);
+            clk.next(1);
+            status.EDGE = 1'b1;
+            status.EDGE_DIFF = if i[0] ? -14'sd1 : 14'sd0;
+            clk.next(1);
+            status.EDGE = 1'b0;
+        }
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd100);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd119);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        clk.next(1);
+        status.RATE = -16'sd50;
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = 14'sd3;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = -14'sd5;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = 14'sd2;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = 14'sd1;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = -14'sd1;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        clk.next(1);
+        status.FINE = 1'b0;
+        clk.next(1);
+        status.FINE = 1'b1;
+        clk.next(1);
+        status.FINE = 1'b0;
+        clk.next(4);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd1);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd100);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd119);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd5);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd119);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd2);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0003;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd5);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd3);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd119);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd2);
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = 14'sd8191;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = -14'sd8191;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0003;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd8191);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd8191);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd5);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd119);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd2);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd32767);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd32768);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = 14'sd4;
+        clk.next(1);
+        status.EDGE = 1'b0;
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0002;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd32767);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd32768);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd32767);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd32768);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd0);
+        clk.next(1);
+        status.EDGE = 1'b1;
+        status.EDGE_DIFF = 14'sd5;
+        clk.next(n65540);
+        status.EDGE = 1'b0;
+        for _i in 0..n65540 {
+            clk.next(1);
+            status.FINE = 1'b1;
+            clk.next(1);
+            status.FINE = 1'b0;
+        }
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+        mem_bus.CS_N = 1'b0;
+        mem_bus.DATA_IN = 16'h0001;
+        bus.next(1);
+        mem_bus.WE_N = 1'b0;
+        bus.next(2);
+        mem_bus.WE_N = 1'b1;
+        bus.next(3);
+        busy = 1'b1;
+        for _c in 0..wait_limit {
+            clk.next(1);
+            bus.next(1);
+            mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::STATS_CTL};
+            mem_bus.CS_N = 1'b0;
+            bus.next(4);
+            value = mem_bus.DATA_OUT;
+            busy = value[0];
+            if !busy {
+                break;
+            }
+        }
+        $assert(!busy);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd5);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == 16'sd5);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::DIFF_OUTLIERS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd65535);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MIN};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::RATE_MAX};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert($signed(value) == -16'sd50);
+        bus.next(1);
+        mem_bus.BRAM_ADDR = {params::BRAM_SELECT::SYNC_PS, 8'h00} | {8'h00, params::ADDR_SYNC_PS::FINE_EXITS};
+        mem_bus.CS_N = 1'b0;
+        bus.next(4);
+        value = mem_bus.DATA_OUT;
+        $assert(value == 16'd65535);
+
+        $finish();
+    }
+}

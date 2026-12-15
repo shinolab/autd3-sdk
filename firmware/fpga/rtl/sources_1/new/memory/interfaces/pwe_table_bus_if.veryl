@@ -1,0 +1,17 @@
+interface pwe_table_bus_if {
+    var IDX: logic<8>;
+    var VALUE: logic<9>;
+    var RD_EN: logic;
+
+    modport in_port {
+        IDX: input,
+        VALUE: output,
+        RD_EN: input,
+    }
+
+    modport out_port {
+        IDX: output,
+        VALUE: input,
+        RD_EN: output,
+    }
+}
