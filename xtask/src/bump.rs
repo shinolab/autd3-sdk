@@ -8,7 +8,7 @@ use toml_edit::{DocumentMut, Item, TableLike, Value, value};
 
 use crate::changelog::write_changelog_file;
 use crate::component::{COMPONENTS, Component, detect, find};
-use crate::cpu_codegen::{PARAMS_SVH_REL, gen_param};
+use crate::cpu_codegen::{PARAMS_VERYL_REL, gen_param};
 use crate::util::{capture, package_version};
 
 const DOC_COMPONENT: &str = "doc";
@@ -310,18 +310,30 @@ pub(crate) fn run_bump_version(root: &Path, cmd: &BumpVersionCmd) -> Result<()> 
         }
         "firmware" => {
             let [major, minor, patch] = version_parts(&core)?;
-            let svh = root.join(PARAMS_SVH_REL);
-            let mut text = std::fs::read_to_string(&svh)
-                .with_context(|| format!("reading {}", svh.display()))?;
+            let params = root.join(PARAMS_VERYL_REL);
+            let mut text = std::fs::read_to_string(&params)
+                .with_context(|| format!("reading {}", params.display()))?;
             for (key, val) in [
-                ("VersionNumMajor = 8'd", major),
-                ("VersionNumMinor = 8'd", minor),
-                ("VersionNumPatch = 8'd", patch),
+                ("VersionNumMajor: bit<8> = 8'd", major),
+                ("VersionNumMinor: bit<8> = 8'd", minor),
+                ("VersionNumPatch: bit<8> = 8'd", patch),
             ] {
                 let span = digits_span(&text, key)?;
                 text = format!("{}{val}{}", &text[..span.start], &text[span.end..]);
             }
-            std::fs::write(&svh, text).with_context(|| format!("writing {}", svh.display()))?;
+            std::fs::write(&params, text)
+                .with_context(|| format!("writing {}", params.display()))?;
+            let veryl_toml = root.join("firmware/fpga/Veryl.toml");
+            edit_toml(&veryl_toml, |doc| {
+                doc.get_mut("project")
+                    .and_then(Item::as_table_like_mut)
+                    .with_context(|| {
+                        format!("missing [project] table in {}", veryl_toml.display())
+                    })?
+                    .insert("version", value(&core));
+                Ok(())
+            })?;
+            crate::fpga::veryl_build(&root.join("firmware/fpga"))?;
             gen_param(root)?;
             bump_package_version(&root.join("firmware/cpu/fw/Cargo.toml"), &core)?;
             bump_package_version(&root.join("firmware/cpu/wire/Cargo.toml"), &core)?;
@@ -350,7 +362,7 @@ pub(crate) fn run_bump_version(root: &Path, cmd: &BumpVersionCmd) -> Result<()> 
             let pages = crate::doc::rewrite_firmware_series(root, &format!("{major}.{minor}"))?;
             println!("Updated firmware version in {pages} doc page(s) -> {major}.{minor}.x");
             println!(
-                "Updated firmware version (fw/wire/board Cargo.toml + params.svh, regenerated fpga_params.rs) -> {core}"
+                "Updated firmware version (fw/wire/board Cargo.toml + params.veryl + Veryl.toml, regenerated params.sv and fpga_params.rs) -> {core}"
             );
         }
         other => bail!("no version-bump implementation for component `{other}`"),
@@ -424,7 +436,7 @@ pub(crate) fn run_bump_version(root: &Path, cmd: &BumpVersionCmd) -> Result<()> 
                 println!("  cargo xtask rust build         # check the bump builds");
                 println!("  cargo xtask cpu build");
                 println!(
-                    "  git add firmware/fpga/rtl/sources_1/new/headers/params.svh firmware/cpu/fw/src/fpga_params.rs firmware/cpu/fw/Cargo.toml firmware/cpu/wire/Cargo.toml firmware/cpu/board/Cargo.toml firmware/cpu/board/Cargo.lock Cargo.toml Cargo.lock doc/src/content/docs CHANGELOG.md"
+                    "  git add firmware/fpga/Veryl.toml firmware/fpga/rtl/sources_1/new/headers/params.veryl firmware/fpga/rtl/sources_1/new/headers/params.sv firmware/cpu/fw/src/fpga_params.rs firmware/cpu/fw/Cargo.toml firmware/cpu/wire/Cargo.toml firmware/cpu/board/Cargo.toml firmware/cpu/board/Cargo.lock Cargo.toml Cargo.lock doc/src/content/docs CHANGELOG.md"
                 );
             }
             _ => {}
@@ -587,16 +599,16 @@ pub(crate) fn firmware_series(root: &Path) -> Result<String> {
     let version = package_version(&root.join("firmware/cpu/fw/Cargo.toml"))?;
     let [major, minor, _] = version_parts(&version)?;
 
-    let svh = root.join(PARAMS_SVH_REL);
-    let text =
-        std::fs::read_to_string(&svh).with_context(|| format!("reading {}", svh.display()))?;
-    let fpga_major = read_digits_after(&text, "VersionNumMajor = 8'd")?;
-    let fpga_minor = read_digits_after(&text, "VersionNumMinor = 8'd")?;
+    let params = root.join(PARAMS_VERYL_REL);
+    let text = std::fs::read_to_string(&params)
+        .with_context(|| format!("reading {}", params.display()))?;
+    let fpga_major = read_digits_after(&text, "VersionNumMajor: bit<8> = 8'd")?;
+    let fpga_minor = read_digits_after(&text, "VersionNumMinor: bit<8> = 8'd")?;
 
     if (major, minor) != (fpga_major, fpga_minor) {
         bail!(
             "CPU firmware version {major}.{minor}.x (firmware/cpu/fw/Cargo.toml) and FPGA firmware \
-             version {fpga_major}.{fpga_minor}.x (params.svh) disagree; run `cargo xtask bump-version firmware <version>`"
+             version {fpga_major}.{fpga_minor}.x (params.veryl) disagree; run `cargo xtask bump-version firmware <version>`"
         );
     }
     Ok(format!("{major}.{minor}"))

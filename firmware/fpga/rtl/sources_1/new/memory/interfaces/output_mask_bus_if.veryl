@@ -1,0 +1,14 @@
+interface output_mask_bus_if {
+    var VALUE: logic<256>;
+    var RD_EN: logic;
+
+    modport in_port {
+        VALUE: output,
+        RD_EN: input,
+    }
+
+    modport out_port {
+        VALUE: input,
+        RD_EN: output,
+    }
+}

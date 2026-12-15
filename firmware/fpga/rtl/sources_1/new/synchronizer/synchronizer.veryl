@@ -1,0 +1,497 @@
+module synchronizer (
+    CLK: input clock,
+    SYNC_SETTINGS: input settings::sync_settings_t,
+    SYNC_IN: input logic,
+    SYS_TIME: output logic<57>,
+    SYNC: output logic,
+    SKIP_ONE_ASSERT: output logic,
+    SYNC_TIME_DIFF: output signed logic<14>,
+    SYNC_RESYNC_COUNT: output logic<8>,
+    PS_ENABLE: input logic,
+    PS_FINE: output logic,
+    PS_EDGE: output logic,
+    PS_EDGE_DIFF: output signed logic<14>,
+) {
+    const CycleTicks: i32 = params::SyncCycleTicks;
+    const HalfCycleTicks: i32 = CycleTicks / 2;
+    const PhaseWidth: i32 = $clog2(CycleTicks + 2);
+
+    const AdjustCntBase: i32 = 3125;
+    const AdjustCntRange: i32 = 4096;
+    const AdjustCntOffset: i32 = AdjustCntBase - AdjustCntRange / 2;
+
+    const DiffMax: i32 = 8191;
+
+    const FineEnter: i32 = 1;
+    const FineExit: i32 = 8;
+
+    var sync_in: logic;
+    #[allow(initial_assign)]
+    var sync_in_prev: logic;
+    var sync: logic;
+
+    inst sync_in_cdc: cdc_sync (
+        CLK,
+        D: SYNC_IN,
+        Q: sync_in,
+    );
+
+    assign sync = ~sync_in_prev & sync_in;
+    assign SYNC = sync;
+
+    #[allow(initial_assign)]
+    var sync_time: logic<57>;
+    #[allow(initial_assign)]
+    var set: logic;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+    #[allow(initial_assign)]
+    var phase: logic<PhaseWidth>;
+    #[allow(initial_assign)]
+    var sync_time_diff: signed logic<14>;
+    #[allow(initial_assign)]
+    var skip_one_assert: logic;
+    #[allow(initial_assign)]
+    var resync_count: logic<8>;
+    #[allow(initial_assign)]
+    var locked: logic;
+    #[allow(initial_assign)]
+    var fine: logic;
+    #[allow(initial_assign)]
+    var ps_edge: logic;
+    #[allow(initial_assign)]
+    var ps_edge_diff: signed logic<14>;
+
+    #[allow(initial_assign)]
+    var xor_x: logic<32>;
+    #[allow(initial_assign)]
+    var xor_y: logic<32>;
+    #[allow(initial_assign)]
+    var xor_z: logic<32>;
+    #[allow(initial_assign)]
+    var xor_w: logic<32>;
+    var xor_t: logic<32>;
+
+    #[allow(initial_assign)]
+    var adjust_cnt: logic<13>;
+    #[allow(initial_assign)]
+    var adjust_cnt_cyc: logic<13>;
+
+    initial {
+        sync_in_prev = 1'b0;
+        sync_time = '0;
+        set = 1'b0;
+        sys_time = '0;
+        phase = '0;
+        sync_time_diff = '0;
+        skip_one_assert = 1'b0;
+        resync_count = '0;
+        locked = 1'b0;
+        fine = 1'b0;
+        ps_edge = 1'b0;
+        ps_edge_diff = '0;
+        xor_x = 32'd123456789;
+        xor_y = 32'd362436069;
+        xor_z = 32'd521288629;
+        xor_w = 32'd88675123;
+        adjust_cnt = '0;
+        adjust_cnt_cyc = AdjustCntBase as 13;
+    }
+
+    assign SYS_TIME = sys_time;
+    assign SKIP_ONE_ASSERT = skip_one_assert;
+    assign SYNC_TIME_DIFF = sync_time_diff;
+    assign SYNC_RESYNC_COUNT = resync_count;
+    assign PS_FINE = fine;
+    assign PS_EDGE = ps_edge;
+    assign PS_EDGE_DIFF = ps_edge_diff;
+
+    var edge_diff: signed logic<PhaseWidth + 1>;
+    assign edge_diff = if phase >= HalfCycleTicks as PhaseWidth ?
+        $signed({1'b0, (CycleTicks as PhaseWidth) - phase})
+    :
+        -$signed({1'b0, phase})
+    ;
+
+    var edge_overflow: logic;
+    assign edge_overflow = (edge_diff >: DiffMax) || (edge_diff <: -DiffMax);
+
+    var fine_next: logic;
+    assign fine_next = PS_ENABLE
+        && (if fine ?
+            ((edge_diff <= FineExit) && (edge_diff >= -FineExit))
+        :
+            ((edge_diff <= FineEnter) && (edge_diff >= -FineEnter))
+        );
+
+    var time_step: logic<2>;
+    always_comb {
+        if sync {
+            time_step = 2'd1;
+        } else if (adjust_cnt != '0) || (sync_time_diff == '0) {
+            time_step = 2'd1;
+        } else if sync_time_diff <: 14'sd0 {
+            time_step = 2'd0;
+        } else {
+            time_step = 2'd2;
+        }
+    }
+
+    var phase_next: logic<PhaseWidth>;
+    assign phase_next = if phase + (time_step as PhaseWidth) >= CycleTicks as PhaseWidth ?
+        phase + (time_step as PhaseWidth) - (CycleTicks as PhaseWidth)
+    :
+        phase + (time_step as PhaseWidth)
+    ;
+
+    always_ff (CLK) {
+        if SYNC_SETTINGS.UPDATE {
+            set = 1'b1;
+            sync_time = SYNC_SETTINGS.SYNC_TIME[56:0];
+        } else if sync {
+            set = 1'b0;
+        }
+    }
+
+    always_ff (CLK) {
+        ps_edge = 1'b0;
+        if ~PS_ENABLE {
+            fine = 1'b0;
+        }
+        if sync {
+            skip_one_assert = 1'b0;
+            if set & ~SYNC_SETTINGS.UPDATE {
+                sys_time = sync_time + 1;
+                phase = 1 as PhaseWidth;
+                sync_time_diff = '0;
+                locked = 1'b1;
+                resync_count = '0;
+            } else {
+                sys_time = sys_time + 1;
+                if edge_overflow {
+                    phase = 1 as PhaseWidth;
+                    sync_time_diff = '0;
+                    fine = 1'b0;
+                    if locked && (resync_count != 8'hFF) {
+                        resync_count = resync_count + 8'd1;
+                    }
+                } else {
+                    phase = phase_next;
+                    sync_time_diff = if fine_next ? '0 : edge_diff as 14;
+                    fine = fine_next;
+                    ps_edge = 1'b1;
+                    ps_edge_diff = edge_diff as 14;
+                }
+            }
+        } else {
+            sys_time = sys_time + (time_step as 57);
+            phase = phase_next;
+            skip_one_assert = time_step == 2'd2;
+            if time_step == 2'd0 {
+                sync_time_diff = sync_time_diff + 1;
+            } else if time_step == 2'd2 {
+                sync_time_diff = sync_time_diff - 1;
+            }
+        }
+    }
+
+    always_ff (CLK) {
+        if adjust_cnt == '0 {
+            xor_t = xor_x ^ {xor_x[20:0], 11'd0};
+        } else if adjust_cnt == adjust_cnt_cyc {
+            xor_x = xor_y;
+            xor_y = xor_z;
+            xor_z = xor_w;
+            xor_w = (xor_w ^ {19'd0, xor_w[31:19]}) ^ (xor_t ^ {8'd0, xor_t[31:8]});
+            adjust_cnt_cyc = {1'b0, xor_w[11:0]} + (AdjustCntOffset as 13);
+        }
+    }
+
+    always_ff (CLK) {
+        adjust_cnt = if adjust_cnt == adjust_cnt_cyc ? '0 : adjust_cnt + 1;
+    }
+
+    always_ff (CLK) {
+        sync_in_prev = sync_in;
+    }
+}
+
+#[test(test_synchronizer)]
+module test_synchronizer {
+    const SyncPeriodTicks: u32 = 1250;
+    const DiffBound: i32 = 64;
+    const BurstWindow: u32 = 256;
+    const OffsetBound: i64 = 1;
+    const AnomalyDrift: i64 = 4;
+    const DroppedDrift: i64 = 1;
+    const WaitLimit: u32 = 4000;
+
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst clk_p50: $tb::clock_gen #( period: 48826 );
+    inst clk_m50: $tb::clock_gen #( period: 48830 );
+    inst tick: $tb::clock_gen #( period: 800000 );
+
+    #[allow(initial_assign)]
+    var tick_cnt: u32;
+    var sync_in: logic;
+    var sync_in_ref: logic;
+    var sync_in_en: logic;
+    var spurious: logic;
+
+    var sync_settings: settings::sync_settings_t;
+
+    var sys_time: logic<57>;
+    var sys_time_p50: logic<57>;
+    var sys_time_m50: logic<57>;
+    var sys_time_ref: logic<57>;
+    var sys_time_p50_ref: logic<57>;
+    var sys_time_m50_ref: logic<57>;
+    var diff: signed logic<14>;
+    var diff_p50: signed logic<14>;
+    var diff_m50: signed logic<14>;
+    var resync_count: logic<8>;
+    var skip_one_assert_m50: logic;
+
+    #[allow(initial_assign)]
+    var sync_tri_m50: logic<3>;
+    #[allow(initial_assign)]
+    var period_pos_m50: u32;
+    #[allow(initial_assign)]
+    var corr_total: u32;
+    #[allow(initial_assign)]
+    var corr_in_burst_window: u32;
+    #[allow(initial_assign)]
+    var measuring: logic;
+
+    var offset: i64;
+    var offset_p50: i64;
+    var offset_m50: i64;
+    var offset_before: i64;
+    var offset_p50_before: i64;
+    var offset_m50_before: i64;
+    var bound: i64;
+    var prev: logic;
+    var waited: u32;
+    var checks: u32;
+
+    inst dut: synchronizer (
+        CLK: clk,
+        SYNC_SETTINGS: sync_settings,
+        SYNC_IN: sync_in,
+        SYS_TIME: sys_time,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: diff,
+        SYNC_RESYNC_COUNT: resync_count,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_p50: synchronizer (
+        CLK: clk_p50,
+        SYNC_SETTINGS: sync_settings,
+        SYNC_IN: sync_in,
+        SYS_TIME: sys_time_p50,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: diff_p50,
+        SYNC_RESYNC_COUNT: _,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_m50: synchronizer (
+        CLK: clk_m50,
+        SYNC_SETTINGS: sync_settings,
+        SYNC_IN: sync_in,
+        SYS_TIME: sys_time_m50,
+        SYNC: _,
+        SKIP_ONE_ASSERT: skip_one_assert_m50,
+        SYNC_TIME_DIFF: diff_m50,
+        SYNC_RESYNC_COUNT: _,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_ref: synchronizer (
+        CLK: clk,
+        SYNC_SETTINGS: sync_settings,
+        SYNC_IN: sync_in_ref,
+        SYS_TIME: sys_time_ref,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: _,
+        SYNC_RESYNC_COUNT: _,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_p50_ref: synchronizer (
+        CLK: clk_p50,
+        SYNC_SETTINGS: sync_settings,
+        SYNC_IN: sync_in_ref,
+        SYS_TIME: sys_time_p50_ref,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: _,
+        SYNC_RESYNC_COUNT: _,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_m50_ref: synchronizer (
+        CLK: clk_m50,
+        SYNC_SETTINGS: sync_settings,
+        SYNC_IN: sync_in_ref,
+        SYS_TIME: sys_time_m50_ref,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: _,
+        SYNC_RESYNC_COUNT: _,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    assign sync_in_ref = tick_cnt == 0;
+    assign sync_in = (sync_in_ref & sync_in_en) | spurious;
+
+    always_ff (tick) {
+        tick_cnt = if tick_cnt == SyncPeriodTicks - 1 ? 0 : tick_cnt + 1;
+    }
+
+    always_ff (clk_m50) {
+        sync_tri_m50 = {sync_tri_m50[1:0], sync_in};
+        if sync_tri_m50 == 3'b011 {
+            period_pos_m50 = 0;
+        } else {
+            period_pos_m50 = period_pos_m50 + 1;
+        }
+        if measuring & skip_one_assert_m50 {
+            corr_total = corr_total + 1;
+            if period_pos_m50 <: BurstWindow {
+                corr_in_burst_window = corr_in_burst_window + 1;
+            }
+        }
+    }
+
+    initial {
+        tick_cnt = 1;
+        sync_tri_m50 = 3'd0;
+        period_pos_m50 = 0;
+        corr_total = 0;
+        corr_in_burst_window = 0;
+        measuring = 1'b0;
+        sync_in_en = 1'b1;
+        spurious = 1'b0;
+        sync_settings.UPDATE = 1'b0;
+        sync_settings.SYNC_TIME = 64'd0;
+
+        clk.start(3000000);
+        clk_p50.start(3000000);
+        clk_m50.start(3000000);
+
+        for _c in 0..WaitLimit {
+            prev = sync_in;
+            tick.next(1);
+            if !prev && sync_in {
+                break;
+            }
+        }
+        tick.next(2);
+        sync_settings.SYNC_TIME = (params::SyncCycleTicks * 3) as 64;
+        sync_settings.UPDATE = 1'b1;
+        tick.next(1);
+        sync_settings.UPDATE = 1'b0;
+
+        checks = 0;
+        for n in 0..71 {
+            waited = 0;
+            for _c in 0..WaitLimit {
+                prev = sync_in;
+                tick.next(1);
+                if prev && !sync_in {
+                    break;
+                }
+                waited = waited + 1;
+            }
+            $assert(waited <: WaitLimit);
+
+            offset = (sys_time as i64) - (sys_time_ref as i64);
+            offset_p50 = (sys_time_p50 as i64) - (sys_time_p50_ref as i64);
+            offset_m50 = (sys_time_m50 as i64) - (sys_time_m50_ref as i64);
+
+            if (n >= 9 && n <= 38) || (n >= 43 && n <= 46) || (n >= 56 && n <= 59) || (n >= 67 && n <= 70) {
+                $assert(diff <= DiffBound && diff >= -DiffBound);
+                $assert(diff_p50 <= DiffBound && diff_p50 >= -DiffBound);
+                $assert(diff_m50 <= DiffBound && diff_m50 >= -DiffBound);
+                checks = checks + 1;
+            }
+            if (n >= 47 && n <= 50) || (n >= 60 && n <= 63) {
+                bound = OffsetBound + (if n <= 50 ? DroppedDrift : AnomalyDrift);
+                $assert(offset - offset_before <= OffsetBound && offset - offset_before >= -OffsetBound);
+                $assert(offset_p50 - offset_p50_before <= bound && offset_p50 - offset_p50_before >= -bound);
+                $assert(offset_m50 - offset_m50_before <= bound && offset_m50 - offset_m50_before >= -bound);
+                checks = checks + 1;
+            }
+            if n == 39 || n == 51 {
+                offset_before = offset;
+                offset_p50_before = offset_p50;
+                offset_m50_before = offset_m50;
+            }
+
+            if n == 8 {
+                measuring = 1'b1;
+            }
+            if n == 38 {
+                $assert(corr_total >: 0);
+                $assert(2 * corr_in_burst_window <: corr_total);
+                measuring = 1'b0;
+                $assert(resync_count == 8'd0);
+            }
+            if n == 40 {
+                sync_in_en = 1'b0;
+                tick.next(SyncPeriodTicks);
+                sync_in_en = 1'b1;
+            }
+            if n == 50 {
+                $assert(resync_count == 8'd0);
+            }
+            if n == 52 {
+                tick.next(SyncPeriodTicks / 2);
+                spurious = 1'b1;
+                tick.next(1);
+                spurious = 1'b0;
+                tick.next(1);
+            }
+            if n == 63 {
+                $assert(resync_count == 8'd2);
+            }
+            if n == 64 {
+                tick.next(SyncPeriodTicks - 4);
+                sync_settings.SYNC_TIME = (params::SyncCycleTicks * 7) as 64;
+                sync_settings.UPDATE = 1'b1;
+                tick.next(1);
+                sync_settings.UPDATE = 1'b0;
+            }
+            if n == 70 {
+                $assert(resync_count == 8'd0);
+            }
+        }
+        $assert(checks == 50);
+
+        $finish();
+    }
+}

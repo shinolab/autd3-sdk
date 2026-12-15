@@ -58,8 +58,6 @@ module sim_mem_bus_timing ();
   assign memory_bus.BUS_CLK = CPU_CKIO;
   assign memory_bus.CS_N = cs_n;
   assign memory_bus.WE_N = we_n;
-  assign memory_bus.RD_N = rd_n;
-  assign memory_bus.RDWR = rdwr;
   assign memory_bus.BRAM_ADDR = bus_addr;
   assign memory_bus.DATA_IN = wdata;
 
@@ -107,7 +105,7 @@ module sim_mem_bus_timing ();
     #(2 * TCK + 2 * SKEW);
     rd_n = 1'b0;
     #(3.5 * TCK - SKEW - T_RDS);
-    data = memory_bus.CPU_DATA;
+    data = (~cs_n & ~rd_n & rdwr) ? memory_bus.DATA_OUT : 16'bzzzzzzzzzzzzzzzz;
     #(0.5 * TCK + T_RDS - SKEW);
     bus_addr = next_addr;
     #(2 * SKEW);

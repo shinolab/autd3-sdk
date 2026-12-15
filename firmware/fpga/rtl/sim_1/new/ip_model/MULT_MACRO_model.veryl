@@ -1,0 +1,20 @@
+module MULT_MACRO_model #(
+    param WIDTH_A: u32 = 16,
+    param WIDTH_B: u32 = 16,
+) (
+    CLK: input clock,
+    A: input signed logic<WIDTH_A>,
+    B: input signed logic<WIDTH_B>,
+    P: output signed logic<WIDTH_A + WIDTH_B>,
+) {
+    var p: signed logic<WIDTH_A + WIDTH_B> [3];
+
+    assign P = p[2];
+
+    always_ff (CLK) {
+        p[0] = A * B;
+        for i in 1..3 {
+            p[i] = p[i - 1];
+        }
+    }
+}

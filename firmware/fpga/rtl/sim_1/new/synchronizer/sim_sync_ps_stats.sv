@@ -138,13 +138,13 @@ module sim_sync_ps_stats ();
   int snapshots = 0;
 
   always @(posedge CLK) begin
-    if (memory.sync_ps_regs.stats_req_pulse && memory.sync_ps_regs.stats_cmd[0]) begin
-      expected.diff_min = memory.sync_ps_regs.sync_ps_stats.diff_min;
-      expected.diff_max = memory.sync_ps_regs.sync_ps_stats.diff_max;
-      expected.diff_outliers = memory.sync_ps_regs.sync_ps_stats.diff_outliers;
-      expected.rate_min = memory.sync_ps_regs.sync_ps_stats.rate_min;
-      expected.rate_max = memory.sync_ps_regs.sync_ps_stats.rate_max;
-      expected.fine_exits = memory.sync_ps_regs.sync_ps_stats.fine_exits;
+    if (memory.sync_ps_regs_0.stats_req_pulse && memory.sync_ps_regs_0.stats_cmd[0]) begin
+      expected.diff_min = memory.sync_ps_regs_0.sync_ps_stats_0.diff_min;
+      expected.diff_max = memory.sync_ps_regs_0.sync_ps_stats_0.diff_max;
+      expected.diff_outliers = memory.sync_ps_regs_0.sync_ps_stats_0.diff_outliers;
+      expected.rate_min = memory.sync_ps_regs_0.sync_ps_stats_0.rate_min;
+      expected.rate_max = memory.sync_ps_regs_0.sync_ps_stats_0.rate_max;
+      expected.fine_exits = memory.sync_ps_regs_0.sync_ps_stats_0.fine_exits;
       snapshots++;
     end
   end
@@ -239,7 +239,7 @@ module sim_sync_ps_stats ();
       `ASSERT_EQ(expected.rate_min, got.rate_min);
       `ASSERT_EQ(expected.rate_max, got.rate_max);
       `ASSERT_EQ(expected.fine_exits, got.fine_exits);
-      if (memory.sync_ps_regs.sync_ps_stats.diff_outliers != expected.diff_outliers) live_moved++;
+      if (memory.sync_ps_regs_0.sync_ps_stats_0.diff_outliers != expected.diff_outliers) live_moved++;
     end
     random_drive = 1'b0;
     if (live_moved < 30) begin

@@ -1,0 +1,25 @@
+module cdc_toggle (
+    CLK: input clock,
+    TOGGLE: input logic,
+    PULSE: output logic,
+) {
+    var toggle_sync: logic;
+    #[allow(initial_assign)]
+    var toggle_seen: logic;
+
+    initial {
+        toggle_seen = 1'b0;
+    }
+
+    inst cdc_sync_0: cdc_sync (
+        CLK: CLK,
+        D: TOGGLE,
+        Q: toggle_sync,
+    );
+
+    assign PULSE = toggle_seen != toggle_sync;
+
+    always_ff (CLK) {
+        toggle_seen = toggle_sync;
+    }
+}

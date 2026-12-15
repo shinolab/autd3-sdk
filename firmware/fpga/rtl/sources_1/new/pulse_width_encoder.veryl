@@ -1,0 +1,233 @@
+module pulse_width_encoder #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    PWE_TABLE_BUS: modport pwe_table_bus_if::out_port,
+    FAILSAFE: input logic,
+    DIN_VALID: input logic,
+    INTENSITY_IN: input logic<8>,
+    PHASE_IN: input logic<8>,
+    PULSE_WIDTH_OUT: output logic<9>,
+    PHASE_OUT: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    enum state_t: logic {
+        WAITING,
+        RUN,
+    }
+
+    var dout_valid: logic;
+    var cnt: logic<$clog2(DEPTH)>;
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    initial {
+        state = state_t::WAITING;
+    }
+
+    inst phase_fifo: delay_fifo #(
+        WIDTH: 8,
+        DEPTH: 2,
+    ) (
+        CLK,
+        DIN: PHASE_IN,
+        DOUT: PHASE_OUT,
+    );
+
+    assign PWE_TABLE_BUS.IDX = INTENSITY_IN;
+    assign PWE_TABLE_BUS.RD_EN = DIN_VALID | (state == state_t::RUN);
+
+    assign PULSE_WIDTH_OUT = if FAILSAFE ? 9'd0 : PWE_TABLE_BUS.VALUE;
+    assign DOUT_VALID = dout_valid;
+
+    always_ff (CLK) {
+        case state {
+            state_t::WAITING: {
+                dout_valid = 1'b0;
+                if DIN_VALID {
+                    cnt = 0;
+                    state = state_t::RUN;
+                }
+            }
+            state_t::RUN: {
+                cnt = cnt + 1;
+                dout_valid = 1'b1;
+                state = if cnt == DEPTH - 1 ? state_t::WAITING : state;
+            }
+        }
+    }
+}
+
+#[test(test_pulse_width_encoder)]
+module test_pulse_width_encoder {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 256;
+
+    inst bus: $tb::clock_gen #( period: 200 );
+    inst clk: $tb::clock_gen #( period: 48828 );
+    inst tdc_clk: $tb::clock_gen #( period: 4883 );
+
+    var rnd: $tb::random::<u32>;
+
+    inst mem_bus: memory_bus_if;
+    inst cnt_bus: cnt_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+    inst output_mask_bus: output_mask_bus_if;
+    inst mod_bus: modulation_bus_if;
+    inst emission_bus: emission_bus_if;
+    inst pwe_table_bus: pwe_table_bus_if;
+    inst flash_bus: flash_bus_if;
+
+    var failsafe: logic;
+    var din_valid: logic;
+    var intensity_in: logic<8>;
+    var phase_in: logic<8>;
+    var pulse_width_out: logic<9>;
+    var phase_out: logic<8>;
+    var dout_valid: logic;
+    var asin_mem: logic<16> [SIZE];
+    var pwe_table: logic<9> [SIZE];
+    var intensity_buf: logic<8> [DEPTH];
+    var phase_buf: logic<8> [DEPTH];
+    var expect_width: logic<9>;
+    var depth_v: u32;
+    var size_v: u32;
+    var use_table: logic;
+
+    assign mem_bus.BUS_CLK = bus;
+
+    unsafe (cdc) {
+        inst mem: memory (
+            CLK: clk,
+            MEM_BUS: mem_bus,
+            CNT_BUS: cnt_bus,
+            PHASE_CORR_BUS: phase_corr_bus,
+            OUTPUT_MASK_BUS: output_mask_bus,
+            MOD_BUS: mod_bus,
+            EMISSION_BUS: emission_bus,
+            PWE_TABLE_BUS: pwe_table_bus,
+            FLASH_BUS: flash_bus,
+            CPU_WATCHDOG_FIRED: _,
+            SYNC_PS_SETTINGS: _,
+            SYNC_PS_STATUS: '0,
+            SYNC_TDC_CLK: tdc_clk,
+            SYNC_TDC_CTL: _,
+            SYNC_TDC_STATUS: '0,
+        );
+    }
+
+    inst dut: pulse_width_encoder #(
+        DEPTH,
+    ) (
+        CLK: clk,
+        PWE_TABLE_BUS: pwe_table_bus,
+        FAILSAFE: failsafe,
+        DIN_VALID: din_valid,
+        INTENSITY_IN: intensity_in,
+        PHASE_IN: phase_in,
+        PULSE_WIDTH_OUT: pulse_width_out,
+        PHASE_OUT: phase_out,
+        DOUT_VALID: dout_valid,
+    );
+
+    initial {
+        mem_bus.CS_N = 1'b1;
+        mem_bus.WE_N = 1'b1;
+        mem_bus.BRAM_ADDR = '0;
+        mem_bus.DATA_IN = '0;
+        cnt_bus.WE = 1'b0;
+        cnt_bus.ADDR = '0;
+        cnt_bus.DIN = '0;
+        phase_corr_bus.RD_EN = 1'b0;
+        phase_corr_bus.IDX = '0;
+        output_mask_bus.RD_EN = 1'b0;
+        mod_bus.RD_EN = 1'b0;
+        mod_bus.IDX = '0;
+        mod_bus.BANK = 1'b0;
+        emission_bus.RD_EN = 1'b0;
+        emission_bus.ADDR = '0;
+        emission_bus.BANK = 1'b0;
+        flash_bus.CMD_ACCEPT = 1'b0;
+        flash_bus.BUF_IDX = '0;
+        flash_bus.DONE = 1'b0;
+        flash_bus.ERR = '0;
+        flash_bus.RESULT = '0;
+        flash_bus.USR_ACCESS = '0;
+        failsafe = 1'b0;
+        din_valid = 1'b0;
+        intensity_in = '0;
+        phase_in = '0;
+        depth_v = DEPTH;
+        size_v = SIZE;
+        use_table = 1'b0;
+        $readmemh("rtl/sim_1/new/ip_model/asin.mem", asin_mem);
+
+        clk.start(40000000);
+        clk.next(11);
+
+        for round in 0..6 {
+            if round == 1 {
+                for i in 0..size_v {
+                    pwe_table[i] = rnd.get_range(0, 511) as 9;
+                }
+            }
+            if round == 2 {
+                for i in 0..size_v {
+                    pwe_table[i] = rnd.get_range(1, 511) as 9;
+                }
+            }
+            if round == 1 || round == 2 {
+                use_table = 1'b1;
+                for i in 0..size_v {
+                    bus.next(1);
+                    mem_bus.BRAM_ADDR = {params::BRAM_SELECT::PWE_TABLE, i[7:0]};
+                    mem_bus.CS_N = 1'b0;
+                    mem_bus.DATA_IN = {7'd0, pwe_table[i]};
+                    bus.next(1);
+                    mem_bus.WE_N = 1'b0;
+                    bus.next(2);
+                    mem_bus.WE_N = 1'b1;
+                    bus.next(3);
+                }
+                clk.next(4);
+            }
+            clk.next(1);
+            failsafe = (round == 2 || round == 3) as 1;
+            for chunk in 0..2 {
+                for k in 0..depth_v {
+                    intensity_buf[k] = (chunk * DEPTH + k) as 8;
+                    phase_buf[k] = rnd.get_range(0, 255) as 8;
+                }
+                for t in 0..depth_v + 2 {
+                    clk.next(1);
+                    if t <: 2 {
+                        $assert(dout_valid == 1'b0);
+                    } else {
+                        expect_width = if failsafe ?
+                            9'd0
+                        : if use_table ?
+                            pwe_table[intensity_buf[t - 2]]
+                        :
+                            asin_mem[intensity_buf[t - 2]][8:0]
+                        ;
+                        $assert(dout_valid == 1'b1);
+                        $assert(pulse_width_out == expect_width);
+                        $assert(phase_out == phase_buf[t - 2]);
+                    }
+                    if t <: depth_v {
+                        din_valid = 1'b1;
+                        intensity_in = intensity_buf[t];
+                        phase_in = phase_buf[t];
+                    } else {
+                        din_valid = 1'b0;
+                    }
+                }
+                clk.next(1);
+                $assert(dout_valid == 1'b0);
+                clk.next(4);
+            }
+        }
+
+        $finish();
+    }
+}

@@ -1,0 +1,27 @@
+module BRAM_ATAN_model #(
+    param MEM_FILE: string = "rtl/sim_1/new/ip_model/atan.mem",
+) (
+    clka: input clock,
+    ena: input logic,
+    addra: input logic<14>,
+    douta: output logic<8>,
+) {
+    #[allow(initial_assign)]
+    var mem: logic<8> [16384];
+
+    var r: logic<8>;
+    var q: logic<8>;
+
+    initial {
+        $readmemh(MEM_FILE, mem);
+    }
+
+    assign douta = q;
+
+    always_ff (clka) {
+        if ena {
+            r = mem[addra];
+            q = r;
+        }
+    }
+}

@@ -9,7 +9,7 @@ import Math from "@components/Math.astro";
 
 このモジュールは BRAM を集めたモジュールである.
 
-CPU から見たアドレス (<Math tex="\SI{16}{bit}" />) の内, 上位 <Math tex="\SI{8}{bit}" /> (`BRAM_SELECT`, `params.svh` の `bram_select_t`) で領域を区別する.
+CPU から見たアドレス (<Math tex="\SI{16}{bit}" />) の内, 上位 <Math tex="\SI{8}{bit}" /> (`BRAM_SELECT`, `params.veryl` の enum `BRAM_SELECT`) で領域を区別する.
 残りの下位 <Math tex="\SI{8}{bit}" /> が各領域内のアドレスになる.
 ただし, Modulation / Emission BRAM は上位 <Math tex="\SI{2}{bit}" /> だけで選択され, 下位 <Math tex="\SI{14}{bit}" /> が BRAM 内のアドレスになる.
 

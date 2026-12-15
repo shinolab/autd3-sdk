@@ -1,0 +1,20 @@
+interface cnt_bus_if {
+    var WE: logic;
+    var ADDR: logic<8>;
+    var DIN: logic<16>;
+    var DOUT: logic<16>;
+
+    modport in_port {
+        WE: input,
+        ADDR: input,
+        DIN: input,
+        DOUT: output,
+    }
+
+    modport out_port {
+        WE: output,
+        ADDR: output,
+        DIN: output,
+        DOUT: input,
+    }
+}

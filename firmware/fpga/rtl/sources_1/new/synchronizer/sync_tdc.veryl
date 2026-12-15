@@ -1,0 +1,297 @@
+module sync_tdc (
+    CLK: input 'sys clock,
+    BUS_CLK: input 'bus clock,
+    RESET: input 'sys logic,
+    SYNC_IN: input 'sys logic,
+    CTL: input 'sys settings::sync_tdc_ctl_t,
+    TDC_CLK: output 'tdc clock,
+    STATUS: output 'tdc settings::sync_tdc_status_t,
+) {
+    const Carry4s: u32 = 128;
+    const Taps: u32 = Carry4s * 4;
+    const Words: u32 = Taps / 16;
+    const Entries: u32 = 128;
+    const SettleCycles: u32 = 8;
+
+    var pll_fb: 'sys logic;
+    var pll_fb_buf: 'sys logic;
+    var pll_out: 'tdc logic;
+    var tdc_clk: 'tdc clock;
+    var locked: 'sys logic;
+
+    unsafe (cdc) {
+        inst pll: $sv::PLLE2_BASE #(
+            CLKIN1_PERIOD: 48.828,
+            CLKFBOUT_MULT: 50,
+            DIVCLK_DIVIDE: 1,
+            CLKOUT0_DIVIDE: 5,
+        ) (
+            CLKIN1: CLK,
+            CLKFBIN: pll_fb_buf,
+            CLKFBOUT: pll_fb,
+            CLKOUT0: pll_out,
+            CLKOUT1: _,
+            CLKOUT2: _,
+            CLKOUT3: _,
+            CLKOUT4: _,
+            CLKOUT5: _,
+            LOCKED: locked,
+            PWRDWN: 1'b0,
+            RST: RESET,
+        );
+    }
+
+    inst pll_fb_bufg: $sv::BUFG (
+        I: pll_fb,
+        O: pll_fb_buf,
+    );
+
+    inst tdc_clk_bufg: $sv::BUFG (
+        I: pll_out,
+        O: tdc_clk,
+    );
+
+    assign TDC_CLK = tdc_clk;
+
+    #[allow(initial_assign)]
+    var calib: 'bus logic;
+
+    always_ff (BUS_CLK) {
+        calib = ~calib;
+    }
+
+    #[allow(initial_assign)]
+    var source_clk: 'sys logic;
+    #[allow(initial_assign)]
+    var start_count: 'sys logic<8>;
+    #[allow(initial_assign)]
+    var done_count: 'tdc logic<8>;
+    #[allow(initial_assign)]
+    var done_count_seen: 'sys logic<8>;
+    #[allow(initial_assign)]
+    var clk_phase: 'sys logic;
+
+    unsafe (cdc) {
+        always_ff (CLK) {
+            clk_phase = ~clk_phase;
+            done_count_seen = done_count;
+            if CTL.START {
+                source_clk = CTL.SOURCE;
+                start_count = start_count + 8'd1;
+            }
+        }
+    }
+
+    #[allow(initial_assign)]
+    var source: 'tdc logic;
+    var chain_in: 'tdc logic;
+    unsafe (cdc) {
+        assign chain_in = if source ? calib : SYNC_IN;
+    }
+
+    var taps: 'tdc logic<Taps>;
+    for i in 0..Carry4s :gen_chain {
+        if i == 0 :gen_head {
+            #[sv("DONT_TOUCH = \"TRUE\"")]
+            inst carry4: $sv::CARRY4 (
+                CO: taps[3:0],
+                O: _,
+                CI: 1'b0,
+                CYINIT: chain_in,
+                DI: 4'b0000,
+                S: 4'b1111,
+            );
+        } else :gen_link {
+            #[sv("DONT_TOUCH = \"TRUE\"")]
+            inst carry4: $sv::CARRY4 (
+                CO: taps[i step 4],
+                O: _,
+                CI: taps[4 * i - 1],
+                CYINIT: 1'b0,
+                DI: 4'b0000,
+                S: 4'b1111,
+            );
+        }
+    }
+
+    #[sv("DONT_TOUCH = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var taps_meta: 'tdc logic<Taps>;
+    #[allow(initial_assign)]
+    var taps_q: 'tdc logic<Taps>;
+    #[allow(initial_assign)]
+    var tap_head_prev: 'tdc logic;
+    var hit: 'tdc logic;
+    assign hit = taps_q[0] & ~tap_head_prev;
+
+    #[allow(initial_assign)]
+    var clk_phase_seen: 'tdc logic;
+    #[allow(initial_assign)]
+    var clk_phase_prev: 'tdc logic;
+    #[allow(initial_assign)]
+    var slot: 'tdc logic<4>;
+    #[allow(initial_assign)]
+    var start_seen: 'tdc logic<8>;
+    #[allow(initial_assign)]
+    var start_prev: 'tdc logic<8>;
+    var locked_tdc: 'tdc logic;
+
+    unsafe (cdc) {
+        inst locked_cdc: cdc_sync (
+            CLK: tdc_clk,
+            D: locked,
+            Q: locked_tdc,
+        );
+    }
+
+    enum state_t: logic<3> {
+        IDLE,
+        SETTLE,
+        WAIT_HIT,
+        COUNT,
+        DRAIN,
+        STORE,
+    }
+
+    #[allow(initial_assign)]
+    var state: 'tdc state_t;
+
+    #[allow(initial_assign)]
+    var held: 'tdc logic<Taps>;
+    #[allow(initial_assign)]
+    var held_slot: 'tdc logic<4>;
+    #[allow(initial_assign)]
+    var word: 'tdc logic<5>;
+    #[allow(initial_assign)]
+    var word_ones: 'tdc logic<5>;
+    #[allow(initial_assign)]
+    var ones: 'tdc logic<10>;
+    #[allow(initial_assign)]
+    var entry: 'tdc logic<7>;
+    #[allow(initial_assign)]
+    var we: 'tdc logic;
+    #[allow(initial_assign)]
+    var waddr: 'tdc logic<7>;
+    #[allow(initial_assign)]
+    var wdata: 'tdc logic<16>;
+
+    initial {
+        calib = 1'b0;
+        source_clk = 1'b0;
+        start_count = '0;
+        done_count = '0;
+        done_count_seen = '0;
+        clk_phase = 1'b0;
+        source = 1'b0;
+        taps_meta = '0;
+        taps_q = '0;
+        tap_head_prev = 1'b0;
+        clk_phase_seen = 1'b0;
+        clk_phase_prev = 1'b0;
+        slot = '0;
+        start_seen = '0;
+        start_prev = '0;
+        state = state_t::IDLE;
+        held = '0;
+        held_slot = '0;
+        word = '0;
+        word_ones = '0;
+        ones = '0;
+        entry = '0;
+        we = 1'b0;
+        waddr = '0;
+        wdata = '0;
+    }
+
+    unsafe (cdc) {
+        assign STATUS.CAPTURING = start_count != done_count_seen;
+        assign STATUS.LOCKED = locked;
+    }
+    assign STATUS.WE = we;
+    assign STATUS.ADDR = waddr;
+    assign STATUS.DATA = wdata;
+
+    function popcount16 (
+        v: input logic<16>,
+    ) -> logic<5> {
+        var n: logic<5>;
+        n = '0;
+        for i in 0..16 {
+            n = n + (v[i] as 5);
+        }
+        return n;
+    }
+
+    unsafe (cdc) {
+        always_ff (tdc_clk) {
+            taps_meta = taps;
+            taps_q = taps_meta;
+            tap_head_prev = taps_q[0];
+            clk_phase_seen = clk_phase;
+            clk_phase_prev = clk_phase_seen;
+            slot = if clk_phase_seen != clk_phase_prev ? 4'd0 : slot + 4'd1;
+            start_seen = start_count;
+            start_prev = start_seen;
+            word_ones = popcount16(held[15:0]);
+            we = 1'b0;
+            if !locked_tdc {
+                source = 1'b0;
+                state = state_t::IDLE;
+            } else if start_seen != start_prev {
+                source = source_clk;
+                entry = '0;
+                word = '0;
+                state = state_t::SETTLE;
+            } else {
+                case state {
+                    state_t::IDLE: {}
+                    state_t::SETTLE: {
+                        word = word + 5'd1;
+                        if word == (SettleCycles - 1) as 5 {
+                            state = state_t::WAIT_HIT;
+                        }
+                    }
+                    state_t::WAIT_HIT: {
+                        if hit {
+                            held = taps_q;
+                            held_slot = slot;
+                            ones = '0;
+                            word = '0;
+                            state = state_t::COUNT;
+                        }
+                    }
+                    state_t::COUNT: {
+                        held = {16'd0, held[Taps - 1:16]};
+                        if word != '0 {
+                            ones = ones + (word_ones as 10);
+                        }
+                        word = word + 5'd1;
+                        if word == (Words - 1) as 5 {
+                            state = state_t::DRAIN;
+                        }
+                    }
+                    state_t::DRAIN: {
+                        ones = ones + (word_ones as 10);
+                        state = state_t::STORE;
+                    }
+                    state_t::STORE: {
+                        we = 1'b1;
+                        waddr = entry;
+                        wdata = {2'b00, held_slot, ones};
+                        entry = entry + 7'd1;
+                        if entry == (Entries - 1) as 7 {
+                            done_count = start_seen;
+                            source = 1'b0;
+                            state = state_t::IDLE;
+                        } else {
+                            state = state_t::WAIT_HIT;
+                        }
+                    }
+                    default: {
+                        state = state_t::IDLE;
+                    }
+                }
+            }
+        }
+    }
+}

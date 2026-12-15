@@ -39,12 +39,16 @@ pub(crate) enum FpgaCmd {
         #[arg(long, help = "Only run this testbench (all of them if omitted)")]
         tb: Option<String>,
     },
-    #[command(about = "Format the RTL sources with `verible-verilog-format`")]
+    #[command(about = "Run the Veryl native-simulator tests (`veryl build` + `veryl test`)")]
+    Test,
+    #[command(
+        about = "Format the RTL sources with `verible-verilog-format` (Veryl outputs excluded) and `veryl fmt`"
+    )]
     Format {
         #[arg(long, help = "Rewrite the files instead of only checking them")]
         fix: bool,
     },
-    #[command(about = "Regenerate `controller.sv` (the register state machine)")]
+    #[command(about = "Regenerate `controller.veryl` (the register state machine)")]
     GenController {
         #[arg(
             long,
@@ -58,10 +62,14 @@ pub(crate) enum FpgaCmd {
     Clean(CleanArgs),
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn run_fpga(root: &Path, cmd: &FpgaCmd) -> Result<()> {
     let fpga_dir = root.join("firmware/fpga");
     match cmd {
-        FpgaCmd::Project => fpga_project(&fpga_dir),
+        FpgaCmd::Project => {
+            veryl_build(&fpga_dir)?;
+            fpga_project(&fpga_dir)
+        }
         FpgaCmd::Build { force } => fpga_build(root, *force).map(|_| ()),
         FpgaCmd::Flash { force } => {
             let artifacts = fpga_build(root, *force)?;
@@ -72,6 +80,7 @@ pub(crate) fn run_fpga(root: &Path, cmd: &FpgaCmd) -> Result<()> {
         FpgaCmd::Sim { tb } => {
             let tb = tb.as_deref();
             let vivado = resolve_vivado()?;
+            veryl_build(&fpga_dir)?;
             if !fpga_dir.join(format!("{PROJECT_NAME}.xpr")).exists() {
                 fpga_project(&fpga_dir)?;
             }
@@ -88,6 +97,51 @@ pub(crate) fn run_fpga(root: &Path, cmd: &FpgaCmd) -> Result<()> {
             run(&vivado, args, &fpga_dir)
                 .context("xsim reported testbench failures (see the SUMMARY table above)")
         }
+        FpgaCmd::Test => {
+            veryl_build(&fpga_dir)?;
+            let mut names = Vec::new();
+            for file in files_under(&fpga_dir.join("rtl"), |_| true)? {
+                if file.extension().is_some_and(|e| e == "veryl") {
+                    let text = std::fs::read_to_string(&file)
+                        .with_context(|| format!("failed to read {}", file.display()))?;
+                    names.extend(text.lines().filter_map(|line| {
+                        let rest = line.trim().strip_prefix("#[test(")?;
+                        rest.split([')', ',']).next().map(str::to_string)
+                    }));
+                }
+            }
+            names.sort();
+            if names.is_empty() {
+                bail!(
+                    "no Veryl tests found under {}",
+                    fpga_dir.join("rtl").display()
+                );
+            }
+            let failed: Vec<&str> = names
+                .iter()
+                .filter(|name| {
+                    !names
+                        .iter()
+                        .any(|other| other != *name && name.contains(other.as_str()))
+                })
+                .filter(|name| {
+                    run(
+                        "veryl",
+                        ["test", "--backend", "cranelift", "-t", name],
+                        &fpga_dir,
+                    )
+                    .is_err()
+                })
+                .map(String::as_str)
+                .collect();
+            if !failed.is_empty() {
+                bail!(
+                    "veryl test reported failures (filters: {})",
+                    failed.join(", ")
+                );
+            }
+            Ok(())
+        }
         FpgaCmd::Format { fix } => {
             if !on_path("verible-verilog-format") {
                 bail!(
@@ -95,12 +149,14 @@ pub(crate) fn run_fpga(root: &Path, cmd: &FpgaCmd) -> Result<()> {
                  (https://github.com/chipsalliance/verible)."
                 );
             }
+            require_veryl()?;
             let rtl_dir = fpga_dir.join("rtl");
             let mut files = files_under(&rtl_dir, |_| true)?;
             files.retain(|path| {
                 path.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e == "sv" || e == "svh")
+                    && !path.with_extension("veryl").exists()
             });
             files.sort();
             if files.is_empty() {
@@ -109,9 +165,12 @@ pub(crate) fn run_fpga(root: &Path, cmd: &FpgaCmd) -> Result<()> {
             if *fix {
                 let mut args = vec![VERIBLE_COLUMN_LIMIT.to_string(), "--inplace".to_string()];
                 args.extend(files.iter().map(|p| p.to_string_lossy().into_owned()));
-                return run("verible-verilog-format", args, &fpga_dir)
-                    .context("verible-verilog-format failed");
+                run("verible-verilog-format", args, &fpga_dir)
+                    .context("verible-verilog-format failed")?;
+                return run("veryl", ["fmt"], &fpga_dir).context("veryl fmt failed");
             }
+            run("veryl", ["fmt", "--check"], &fpga_dir)
+                .context("Veryl sources are not formatted; run `cargo xtask fpga format --fix`")?;
             let mut unformatted = 0usize;
             for file in &files {
                 let args = [VERIBLE_COLUMN_LIMIT, "--verify", &file.to_string_lossy()];
@@ -144,6 +203,39 @@ pub(crate) fn run_fpga(root: &Path, cmd: &FpgaCmd) -> Result<()> {
     }
 }
 
+pub(crate) fn require_veryl() -> Result<()> {
+    if !on_path("veryl") {
+        bail!("veryl not found on PATH. Install Veryl (https://veryl-lang.org).");
+    }
+    Ok(())
+}
+
+pub(crate) fn veryl_build(fpga_dir: &Path) -> Result<()> {
+    require_veryl()?;
+    for name in ["sin", "atan", "tr", "asin"] {
+        let coe = fpga_dir.join(format!("coe/{name}.coe"));
+        let text = std::fs::read_to_string(&coe)
+            .with_context(|| format!("failed to read {}", coe.display()))?;
+        let vector = text
+            .split_once("memory_initialization_vector")
+            .and_then(|(_, rest)| rest.split_once('='))
+            .map(|(_, rest)| rest)
+            .with_context(|| {
+                format!("missing memory_initialization_vector in {}", coe.display())
+            })?;
+        let mem: String = vector
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .flat_map(|v| [v, "\n"])
+            .collect();
+        let path = fpga_dir.join(format!("rtl/sim_1/new/ip_model/{name}.mem"));
+        std::fs::write(&path, mem)
+            .with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    run("veryl", ["build"], fpga_dir).context("veryl build failed")
+}
+
 fn fpga_project(fpga_dir: &Path) -> Result<()> {
     let vivado = resolve_vivado()?;
     run(
@@ -162,6 +254,7 @@ pub(crate) struct FpgaArtifacts {
 pub(crate) fn fpga_build(root: &Path, force: bool) -> Result<FpgaArtifacts> {
     let fpga_dir = root.join("firmware/fpga");
     let vivado = resolve_vivado()?;
+    veryl_build(&fpga_dir)?;
 
     if !fpga_dir.join(format!("{PROJECT_NAME}.xpr")).exists() {
         fpga_project(&fpga_dir)?;
@@ -404,12 +497,15 @@ pub(crate) fn clean(cleaner: &mut Cleaner) -> Result<()> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if path.is_dir() {
-                name == ".Xil" || name.starts_with("autd3-fpga.")
+                name == ".Xil"
+                    || name == ".build"
+                    || name == "dependencies"
+                    || name.starts_with("autd3-fpga.")
             } else {
                 path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                     [
                         "jou", "log", "zip", "prm", "str", "pb", "mcs", "xpr", "bit", "img",
-                        "stamp", "bin",
+                        "stamp", "bin", "f",
                     ]
                     .contains(&e)
                 })

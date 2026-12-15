@@ -10,6 +10,8 @@ defaults:
 env:
   VERIBLE_VERSION: v0.0-4080-ga0a8d8eb
   VERIBLE_SHA256: f75daa70f29dbe9624ffee3738408341cfdadbdaf7e5d714a5bcceb9223953e6
+  VERYL_VERSION: v0.23.0
+  VERYL_SHA256: 88508e8983112a7e4d89c4a54ff40f227bd0481f4d372a1883f20cd2ce236ac1
 
 jobs:
   fpga:
@@ -26,5 +28,20 @@ jobs:
           echo "${VERIBLE_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/verible-${VERIBLE_VERSION}/bin" >> "${GITHUB_PATH}"
-      - name: Verify the committed controller.sv is up to date
+      - name: Install the pinned Veryl release
+        run: |
+          archive="veryl-x86_64-linux.zip"
+          curl --proto '=https' --tlsv1.2 -LsSf -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/veryl-lang/veryl/releases/download/${VERYL_VERSION}/${archive}"
+          echo "${VERYL_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check
+          unzip -q "${RUNNER_TEMP}/${archive}" -d "${RUNNER_TEMP}/veryl"
+          echo "${RUNNER_TEMP}/veryl" >> "${GITHUB_PATH}"
+      - name: Verify the committed controller.veryl is up to date
         run: cargo xtask fpga gen-controller --check
+      - run: cargo xtask fpga format
+      - run: cargo xtask fpga test
+        timeout-minutes: 10
+      - name: Verify the committed Veryl outputs are up to date
+        run: |
+          git diff --exit-code -- firmware/fpga/rtl
+          test -z "$(git status --porcelain --untracked-files=all -- firmware/fpga/rtl)"

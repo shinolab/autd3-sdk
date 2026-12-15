@@ -1,0 +1,36 @@
+module div_32_16_model (
+    s_axis_dividend_tdata: input logic<32>,
+    s_axis_dividend_tvalid: input logic,
+    s_axis_dividend_tuser: input logic,
+    s_axis_divisor_tdata: input logic<16>,
+    s_axis_divisor_tvalid: input logic,
+    aclk: input clock,
+    m_axis_dout_tdata: output logic<48>,
+    m_axis_dout_tuser: output logic,
+    m_axis_dout_tvalid: output logic,
+) {
+    var valid: logic [34];
+    var user: logic [34];
+    var data: logic<48> [34];
+
+    assign m_axis_dout_tvalid = valid[33];
+    assign m_axis_dout_tuser = user[33];
+    assign m_axis_dout_tdata = data[33];
+
+    always_ff (aclk) {
+        valid[0] = s_axis_dividend_tvalid & s_axis_divisor_tvalid;
+        user[0] = s_axis_dividend_tuser;
+        if s_axis_divisor_tdata == 0 {
+            data[0] = {16'hFFFF, ~s_axis_dividend_tdata[31:16], s_axis_dividend_tdata[15:0]};
+        } else {
+            data[0] = {
+                s_axis_dividend_tdata / s_axis_divisor_tdata, (s_axis_dividend_tdata % s_axis_divisor_tdata) as 16
+            };
+        }
+        for i in 1..34 {
+            valid[i] = valid[i - 1];
+            user[i] = user[i - 1];
+            data[i] = data[i - 1];
+        }
+    }
+}

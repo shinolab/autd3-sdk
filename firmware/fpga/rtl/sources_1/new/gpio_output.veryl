@@ -1,0 +1,444 @@
+module gpio_output #(
+    param DEPTH: i32 = 249,
+) (
+    CLK: input clock,
+    DEBUG_SETTINGS: input settings::debug_settings_t,
+    TIME_CNT: input logic<9>,
+    SYS_TIME: input logic<57>,
+    SYNC_TIME_DIFF: input signed logic<14>,
+    PWM_OUT: input logic [DEPTH],
+    THERMO: input logic,
+    FORCE_FAN: input logic,
+    SYNC: input logic,
+    SYNC_IN_RAW: input logic,
+    PATTERN_BANK: input logic,
+    MOD_BANK: input logic,
+    PATTERN_IDX: input logic<16>,
+    MOD_IDX: input logic<16>,
+    PATTERN_CYCLE: input logic<16>,
+    GPIO_OUT: output logic [4],
+) {
+    #[allow(initial_assign)]
+    var debug_value: logic<4, 64>;
+    var gpio_out: logic [4];
+    #[allow(initial_assign)]
+    var sync_raw_sel: logic [4];
+
+    initial {
+        debug_value = {{params::GPIO_O_TYPE::NONE, 56'd0} repeat 4};
+        sync_raw_sel = '{1'b0 repeat 4};
+    }
+
+    for i in 0..4 :gen_out {
+        assign GPIO_OUT[i] = if sync_raw_sel[i] ? SYNC_IN_RAW : gpio_out[i];
+    }
+
+    always_ff (CLK) {
+        if DEBUG_SETTINGS.UPDATE {
+            debug_value = DEBUG_SETTINGS.VALUE;
+        }
+        for i in 0..4 {
+            sync_raw_sel[i] = debug_value[i][63:56] == params::GPIO_O_TYPE::SYNC_RAW;
+            gpio_out[i] = debug_signal(debug_value[i][63:56], debug_value[i][55:0]);
+        }
+    }
+
+    function debug_signal (
+        o_type: input logic<8>,
+        value: input logic<56>,
+    ) -> logic {
+        case o_type {
+            params::GPIO_O_TYPE::BASE_SIG: return TIME_CNT[8] == 1'b0;
+            params::GPIO_O_TYPE::THERMO: return THERMO;
+            params::GPIO_O_TYPE::FORCE_FAN: return FORCE_FAN;
+            params::GPIO_O_TYPE::SYNC: return SYNC;
+            params::GPIO_O_TYPE::MOD_BANK: return MOD_BANK;
+            params::GPIO_O_TYPE::MOD_IDX: return MOD_IDX == value[15:0];
+            params::GPIO_O_TYPE::PATTERN_BANK: return PATTERN_BANK;
+            params::GPIO_O_TYPE::PATTERN_IDX: return PATTERN_IDX == value[15:0];
+            params::GPIO_O_TYPE::IS_STM_MODE: return PATTERN_CYCLE != '0;
+            params::GPIO_O_TYPE::SYS_TIME_EQ: return SYS_TIME[56:9] == value[47:0];
+            params::GPIO_O_TYPE::SYNC_DIFF: return SYNC_TIME_DIFF != 14'sd0;
+            params::GPIO_O_TYPE::PWM_OUT: return PWM_OUT[if value[7:0] <: DEPTH as 8 ? value[7:0] : (DEPTH - 1) as 8];
+            params::GPIO_O_TYPE::DIRECT: return value[0];
+            default: return 1'b0;
+        }
+    }
+}
+
+#[test(test_gpio_output)]
+module test_gpio_output {
+    const DEPTH: u32 = 249;
+
+    inst clk: $tb::clock_gen;
+
+    var debug_settings: settings::debug_settings_t;
+    var time_cnt: logic<9>;
+    var sys_time: logic<57>;
+    var sync_time_diff: signed logic<14>;
+    var pwm_out: logic [DEPTH];
+    var thermo: logic;
+    var force_fan: logic;
+    var sync: logic;
+    var sync_in_raw: logic;
+    var pattern_bank: logic;
+    var mod_bank: logic;
+    var pattern_idx: logic<16>;
+    var mod_idx: logic<16>;
+    var pattern_cycle: logic<16>;
+    var gpio_out: logic [4];
+
+    var num_toggles: u32;
+    var num_quiet_cycles: u32;
+
+    inst dut: gpio_output #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        DEBUG_SETTINGS: debug_settings,
+        TIME_CNT: time_cnt,
+        SYS_TIME: sys_time,
+        SYNC_TIME_DIFF: sync_time_diff,
+        PWM_OUT: pwm_out,
+        THERMO: thermo,
+        FORCE_FAN: force_fan,
+        SYNC: sync,
+        SYNC_IN_RAW: sync_in_raw,
+        PATTERN_BANK: pattern_bank,
+        MOD_BANK: mod_bank,
+        PATTERN_IDX: pattern_idx,
+        MOD_IDX: mod_idx,
+        PATTERN_CYCLE: pattern_cycle,
+        GPIO_OUT: gpio_out,
+    );
+
+    initial {
+        num_toggles = 4;
+        num_quiet_cycles = 4;
+
+        debug_settings.UPDATE = 1'b0;
+        for k in 0..4 {
+            debug_settings.VALUE[k] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        }
+        time_cnt = 9'h0FF;
+        sys_time = {48'h123456789ABC, 9'd5};
+        sync_time_diff = 14'sd0;
+        for i in 0..DEPTH {
+            pwm_out[i] = 1'b0;
+        }
+        thermo = 1'b0;
+        force_fan = 1'b0;
+        sync = 1'b0;
+        sync_in_raw = 1'b0;
+        pattern_bank = 1'b0;
+        mod_bank = 1'b0;
+        pattern_idx = 16'd0;
+        mod_idx = 16'd0;
+        pattern_cycle = 16'd0;
+        clk.next(1);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        time_cnt = 9'h0FF;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::BASE_SIG, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        time_cnt = 9'h100;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::BASE_SIG, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        thermo = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::THERMO, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        thermo = 1'b0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::THERMO, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        force_fan = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::FORCE_FAN, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        force_fan = 1'b0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::FORCE_FAN, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        sync = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYNC, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        sync = 1'b0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYNC, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        for k in 0..4 {
+            debug_settings.VALUE[k] = {params::GPIO_O_TYPE::SYNC_RAW, 56'd0};
+        }
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        for _i in 0..num_toggles {
+            sync_in_raw = 1'b1;
+            for k in 0..4 {
+                $assert(gpio_out[k] == 1'b1);
+            }
+            sync_in_raw = 1'b0;
+            for k in 0..4 {
+                $assert(gpio_out[k] == 1'b0);
+            }
+        }
+        for k in 1..4 {
+            debug_settings.VALUE[k] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        }
+        sync_in_raw = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::NONE, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+        sync_in_raw = 1'b0;
+
+        mod_bank = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::MOD_BANK, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        mod_bank = 1'b0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::MOD_BANK, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        mod_idx = 16'd42;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::MOD_IDX, 56'd42};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::MOD_IDX, 56'd43};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        pattern_bank = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PATTERN_BANK, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        pattern_bank = 1'b0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PATTERN_BANK, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        pattern_idx = 16'd7;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PATTERN_IDX, 56'd7};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PATTERN_IDX, 56'd8};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        pattern_cycle = 16'd2;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::IS_STM_MODE, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        pattern_cycle = 16'd0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::IS_STM_MODE, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYS_TIME_EQ, {8'd0, 48'h123456789ABC}};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYS_TIME_EQ, {8'd0, 48'h123456789ABD}};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        sync_time_diff = 14'sd5;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYNC_DIFF, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        sync_time_diff = -14'sd5;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYNC_DIFF, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        sync_time_diff = 14'sd0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYNC_DIFF, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        pwm_out[3] = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PWM_OUT, 56'd3};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PWM_OUT, 56'd4};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        pwm_out[DEPTH - 1] = 1'b1;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PWM_OUT, 56'd255};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        pwm_out[DEPTH - 1] = 1'b0;
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::PWM_OUT, 56'd255};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::DIRECT, 56'd1};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::DIRECT, 56'd0};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        debug_settings.VALUE[0] = {8'h7F, 56'd1};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        sys_time = {48'h0000_0000_1234, 9'd5};
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYS_TIME_EQ, {8'd0, 48'h0000_0000_FFFF}};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b0);
+
+        debug_settings.VALUE[0][15:0] = 16'h1234;
+        clk.next(1);
+        $assert(gpio_out[0] == 1'b0);
+        debug_settings.VALUE[0][31:16] = 16'hBBBB;
+        clk.next(1);
+        $assert(gpio_out[0] == 1'b0);
+        debug_settings.VALUE[0][47:32] = 16'hAAAA;
+        clk.next(1);
+        $assert(gpio_out[0] == 1'b0);
+        debug_settings.VALUE[0][63:48] = {params::GPIO_O_TYPE::SYS_TIME_EQ, 8'h00};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        $assert(gpio_out[0] == 1'b0);
+        debug_settings.UPDATE = 1'b0;
+        for _i in 0..num_quiet_cycles {
+            clk.next(1);
+            $assert(gpio_out[0] == 1'b0);
+        }
+
+        debug_settings.VALUE[0] = {params::GPIO_O_TYPE::SYS_TIME_EQ, {8'd0, 48'h0000_0000_1234}};
+        debug_settings.UPDATE = 1'b1;
+        clk.next(1);
+        debug_settings.UPDATE = 1'b0;
+        clk.next(2);
+        $assert(gpio_out[0] == 1'b1);
+
+        $finish();
+    }
+}

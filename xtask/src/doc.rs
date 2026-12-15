@@ -177,7 +177,7 @@ pub(crate) fn run_doc(root: &Path, cmd: &DocCmd) -> Result<()> {
                 let mut removed = Vec::new();
                 remove_dirs_named(
                     &doc.join("src/content/docs"),
-                    &[slug.to_string()],
+                    std::slice::from_ref(slug),
                     &mut removed,
                 )?;
                 if removed.is_empty() {

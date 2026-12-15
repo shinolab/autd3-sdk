@@ -1,0 +1,19 @@
+module delay_fifo #(
+    param WIDTH: u32 = 8,
+    param DEPTH: u32 = 16,
+) (
+    CLK: input clock,
+    DIN: input logic<WIDTH>,
+    DOUT: output logic<WIDTH>,
+) {
+    var buffer: logic<WIDTH> [DEPTH];
+
+    assign DOUT = buffer[DEPTH - 1];
+
+    always_ff (CLK) {
+        buffer[0] = DIN;
+        for i in 1..DEPTH {
+            buffer[i] = buffer[i - 1];
+        }
+    }
+}

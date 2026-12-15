@@ -124,7 +124,7 @@ jobs:
               - 'xtask/src/cpu.rs'
               - 'xtask/src/cpu_codegen.rs'
               - 'firmware/cpu/**'
-              - 'firmware/fpga/rtl/sources_1/new/headers/params.svh'
+              - 'firmware/fpga/rtl/sources_1/new/headers/params.veryl'
               - 'firmware/fpga/rtl/sources_1/ip/**/*.xci'
               - 'firmware/fpga/coe/tr.coe'
               - 'Cargo.toml'
@@ -134,7 +134,9 @@ jobs:
               - *xtask-core
               - 'xtask/src/fpga.rs'
               - 'xtask/src/fpga_codegen.rs'
-              - 'firmware/fpga/rtl/sources_1/new/controller/controller.sv'
+              - 'firmware/fpga/rtl/**'
+              - 'firmware/fpga/Veryl.toml'
+              - 'firmware/fpga/Veryl.lock'
               - '.github/workflows/ci-fpga.yml'
             py:
               - *shared
@@ -223,7 +225,7 @@ jobs:
               - 'xtask/src/cs.rs'
               - 'xtask/src/bump.rs'
               - 'doc/**'
-              - 'firmware/fpga/rtl/sources_1/new/headers/params.svh'
+              - 'firmware/fpga/rtl/sources_1/new/headers/params.veryl'
               - 'crates/**'
               - 'extras/autd3-rs-emulator/**'
               - 'tools/udp-emulator/**'

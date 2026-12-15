@@ -1,0 +1,17 @@
+module sub57_57_model (
+    CLK: input clock,
+    A: input logic<57>,
+    B: input logic<57>,
+    S: output logic<58>,
+) {
+    var s: logic<58> [5];
+
+    assign S = s[4];
+
+    always_ff (CLK) {
+        s[0] = {1'b0, A} - {1'b0, B};
+        for i in 1..5 {
+            s[i] = s[i - 1];
+        }
+    }
+}

@@ -1,0 +1,18 @@
+module sin_table_model #(
+    param MEM_FILE: string = "rtl/sim_1/new/ip_model/sin.mem",
+) (
+    a: input logic<8>,
+    dpra: input logic<8>,
+    spo: output logic<8>,
+    dpo: output logic<8>,
+) {
+    #[allow(initial_assign)]
+    var mem: logic<8> [256];
+
+    initial {
+        $readmemh(MEM_FILE, mem);
+    }
+
+    assign spo = mem[a];
+    assign dpo = mem[dpra];
+}

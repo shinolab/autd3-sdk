@@ -1,0 +1,84 @@
+module pwm_generator (
+    CLK: input clock,
+    TIME_CNT: input logic<9>,
+    RISE: input logic<9>,
+    FALL: input logic<9>,
+    PWM_OUT: output logic,
+) {
+    always_ff (CLK) {
+        if RISE <= FALL {
+            PWM_OUT = (RISE <= TIME_CNT) & (TIME_CNT <: FALL);
+        } else {
+            PWM_OUT = (TIME_CNT <: FALL) | (RISE <= TIME_CNT);
+        }
+    }
+}
+
+#[test(test_pwm_generator)]
+module test_pwm_generator {
+    const T: u32 = 512;
+
+    inst clk: $tb::clock_gen;
+
+    var time_cnt: logic<9>;
+    var rise: logic<9>;
+    var fall: logic<9>;
+    var pwm_out: logic;
+    var rises: logic<9> [10];
+    var falls: logic<9> [10];
+
+    inst dut: pwm_generator (
+        CLK: clk,
+        TIME_CNT: time_cnt,
+        RISE: rise,
+        FALL: fall,
+        PWM_OUT: pwm_out,
+    );
+
+    function expected (
+        r: input logic<9>,
+        f: input logic<9>,
+        t: input logic<9>,
+    ) -> logic {
+        if r <= f {
+            return (r <= t) & (t <: f);
+        } else {
+            return (r <= t) | (t <: f);
+        }
+    }
+
+    initial {
+        rises[0] = T / 2 - T / 4;
+        falls[0] = T / 2 + T / 4;
+        rises[1] = 0;
+        falls[1] = T;
+        rises[2] = T / 2;
+        falls[2] = T / 2;
+        rises[3] = 0;
+        falls[3] = T / 2;
+        rises[4] = T - T / 2;
+        falls[4] = T;
+        rises[5] = T - T / 4;
+        falls[5] = T / 4;
+        rises[6] = T;
+        falls[6] = 0;
+        rises[7] = T;
+        falls[7] = T / 2;
+        rises[8] = T - T / 2;
+        falls[8] = 0;
+        rises[9] = 0;
+        falls[9] = 0;
+
+        for c in 0..10 {
+            rise = rises[c];
+            fall = falls[c];
+            for t in 0..T {
+                time_cnt = t;
+                clk.next(1);
+                $assert(pwm_out == expected(rise, fall, time_cnt));
+            }
+        }
+
+        $finish();
+    }
+}

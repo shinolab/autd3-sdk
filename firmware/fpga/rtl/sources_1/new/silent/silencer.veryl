@@ -1,0 +1,369 @@
+module silencer #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    DIN_VALID: input logic,
+    SILENCER_SETTINGS: input settings::silencer_settings_t,
+    INTENSITY_IN: input logic<8>,
+    PHASE_IN: input logic<8>,
+    INTENSITY_OUT: output logic<8>,
+    PHASE_OUT: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    var is_fixed_update_rate: logic;
+    var update_rate_intensity: logic<16>;
+    var update_rate_phase: logic<16>;
+    var var_update_rate_intensity: logic<16>;
+    var var_update_rate_phase: logic<16>;
+    var dout_valid: logic;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+
+    assign is_fixed_update_rate = SILENCER_SETTINGS.FLAG[params::SILENCER_FLAG_BIT::FIXED_UPDATE_RATE_MODE];
+
+    assign update_rate_intensity = if is_fixed_update_rate ?
+        SILENCER_SETTINGS.UPDATE_RATE_INTENSITY
+    :
+        var_update_rate_intensity
+    ;
+    assign update_rate_phase = if is_fixed_update_rate ? SILENCER_SETTINGS.UPDATE_RATE_PHASE : var_update_rate_phase;
+
+    inst step_calculator_0: step_calculator #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: CLK,
+        DIN_VALID: DIN_VALID,
+        COMPLETION_STEPS_INTENSITY: SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY,
+        COMPLETION_STEPS_PHASE: SILENCER_SETTINGS.COMPLETION_STEPS_PHASE,
+        INTENSITY: INTENSITY_IN,
+        PHASE: PHASE_IN,
+        UPDATE_RATE_INTENSITY: var_update_rate_intensity,
+        UPDATE_RATE_PHASE: var_update_rate_phase,
+        INTENSITY_OUT: intensity,
+        PHASE_OUT: phase,
+        DOUT_VALID: dout_valid,
+    );
+
+    inst interpolator_0: interpolator #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: CLK,
+        DIN_VALID: dout_valid,
+        UPDATE_RATE_INTENSITY: update_rate_intensity,
+        UPDATE_RATE_PHASE: update_rate_phase,
+        INTENSITY_IN: intensity,
+        PHASE_IN: phase,
+        INTENSITY_OUT: INTENSITY_OUT,
+        PHASE_OUT: PHASE_OUT,
+        DOUT_VALID: DOUT_VALID,
+    );
+}
+
+#[test(test_silencer_fixed_completion_steps)]
+module test_silencer_fixed_completion_steps {
+    const DEPTH: u32 = 249;
+
+    inst clk: $tb::clock_gen;
+
+    var din_valid: logic;
+    var steps: logic<16>;
+    var silencer_settings: settings::silencer_settings_t;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var intensity_s: logic<8>;
+    var phase_s: logic<8>;
+    var dout_valid: logic;
+
+    var intensity_buf: logic<8> [DEPTH];
+    var phase_buf: logic<8> [DEPTH];
+    var intensity_s_buf: logic<8> [DEPTH];
+    var phase_s_buf: logic<8> [DEPTH];
+    var reset_intensity: logic<8> [12];
+    var reset_phase: logic<8> [12];
+    var target_intensity: logic<8> [12];
+    var target_phase: logic<8> [12];
+    var expect_intensity: logic<8> [12, 11];
+    var expect_phase: logic<8> [12, 11];
+    var expected_i: logic<8>;
+    var expected_p: logic<8>;
+
+    var num_cases: u32;
+    var num_frames: u32;
+    var num_randoms: u32;
+    var n_repeat: u32;
+    var cycle_limit: u32;
+    var fed: u32;
+    var captured: u32;
+    var rnd: $tb::random::<u16>;
+
+    inst silencer_0: silencer #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        DIN_VALID: din_valid,
+        SILENCER_SETTINGS: silencer_settings,
+        INTENSITY_IN: intensity,
+        PHASE_IN: phase,
+        INTENSITY_OUT: intensity_s,
+        PHASE_OUT: phase_s,
+        DOUT_VALID: dout_valid,
+    );
+
+    initial {
+        reset_intensity = '{10, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 0};
+        reset_phase = '{10, 0, 10, 0, 0, 180, 255, 255, 255, 255, 180, 0};
+        target_intensity = '{128, 255, 255, 255, 255, 245, 245, 245, 245, 245, 245, 5};
+        target_phase = '{128, 128, 139, 129, 180, 128, 180, 126, 127, 10, 0, 5};
+
+        expect_intensity[0] = '{21, 33, 45, 57, 69, 80, 92, 104, 116, 128, 128};
+        expect_intensity[1] = '{25, 51, 76, 102, 127, 153, 178, 204, 229, 255, 255};
+        expect_intensity[2] = '{25, 51, 76, 102, 127, 153, 178, 204, 229, 255, 255};
+        expect_intensity[3] = '{25, 51, 76, 102, 127, 153, 178, 204, 229, 255, 255};
+        expect_intensity[4] = '{25, 51, 76, 102, 127, 153, 178, 204, 229, 255, 255};
+        expect_intensity[5] = '{254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 245};
+        expect_intensity[6] = '{254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 245};
+        expect_intensity[7] = '{254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 245};
+        expect_intensity[8] = '{254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 245};
+        expect_intensity[9] = '{254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 245};
+        expect_intensity[10] = '{254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 245};
+        expect_intensity[11] = '{0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5};
+
+        expect_phase[0] = '{21, 33, 45, 57, 69, 80, 92, 104, 116, 128, 128};
+        expect_phase[1] = '{12, 25, 38, 51, 64, 76, 89, 102, 115, 128, 128};
+        expect_phase[2] = '{253, 240, 227, 215, 202, 189, 177, 164, 151, 139, 139};
+        expect_phase[3] = '{243, 230, 217, 205, 192, 179, 167, 154, 141, 129, 129};
+        expect_phase[4] = '{248, 240, 233, 225, 217, 210, 202, 195, 187, 180, 180};
+        expect_phase[5] = '{174, 169, 164, 159, 153, 148, 143, 138, 133, 128, 128};
+        expect_phase[6] = '{247, 240, 232, 225, 217, 210, 202, 195, 187, 180, 180};
+        expect_phase[7] = '{11, 24, 37, 49, 62, 75, 87, 100, 113, 126, 126};
+        expect_phase[8] = '{242, 229, 216, 203, 190, 178, 165, 152, 139, 127, 127};
+        expect_phase[9] = '{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 10};
+        expect_phase[10] = '{187, 195, 202, 210, 218, 225, 233, 240, 248, 0, 0};
+        expect_phase[11] = '{0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5};
+
+        num_cases = 12;
+        num_frames = 12;
+        num_randoms = 30;
+        cycle_limit = 1000;
+
+        silencer_settings = 0;
+        din_valid = 0;
+        intensity = 0;
+        phase = 0;
+        steps = 1;
+        for i in 0..DEPTH {
+            intensity_buf[i] = 0;
+            phase_buf[i] = 0;
+        }
+        clk.next(1);
+
+        for c in 0..num_cases + num_randoms {
+            if c <: num_cases {
+                n_repeat = num_frames;
+            } else {
+                n_repeat = rnd.get_range(1, 255) as 32;
+                steps = n_repeat as 16;
+                for i in 0..DEPTH {
+                    intensity_buf[i] = rnd.get_range(0, 255) as 8;
+                    phase_buf[i] = rnd.get_range(0, 255) as 8;
+                }
+            }
+
+            for f in 0..n_repeat {
+                if c <: num_cases {
+                    if f == 0 {
+                        steps = 1;
+                        intensity_buf[0] = reset_intensity[c];
+                        phase_buf[0] = reset_phase[c];
+                        expected_i = reset_intensity[c];
+                        expected_p = reset_phase[c];
+                    } else {
+                        steps = 10;
+                        intensity_buf[0] = target_intensity[c];
+                        phase_buf[0] = target_phase[c];
+                        expected_i = expect_intensity[c][f - 1];
+                        expected_p = expect_phase[c][f - 1];
+                    }
+                }
+
+                silencer_settings.COMPLETION_STEPS_INTENSITY = steps;
+                silencer_settings.COMPLETION_STEPS_PHASE = steps;
+                fed = 0;
+                captured = 0;
+                for _t in 0..cycle_limit {
+                    if fed <: DEPTH {
+                        din_valid = 1;
+                        intensity = intensity_buf[fed];
+                        phase = phase_buf[fed];
+                        fed = fed + 1;
+                    } else {
+                        din_valid = 0;
+                    }
+                    clk.next(1);
+                    if captured >: 0 || dout_valid {
+                        intensity_s_buf[captured] = intensity_s;
+                        phase_s_buf[captured] = phase_s;
+                        captured = captured + 1;
+                    }
+                    if fed == DEPTH && captured == DEPTH {
+                        break;
+                    }
+                }
+                $assert(captured == DEPTH);
+
+                if c <: num_cases {
+                    $assert(intensity_s_buf[0] == expected_i);
+                    $assert(phase_s_buf[0] == expected_p);
+                }
+            }
+
+            if c >= num_cases {
+                for i in 0..DEPTH {
+                    $assert(intensity_s_buf[i] == intensity_buf[i]);
+                    $assert(phase_s_buf[i] == phase_buf[i]);
+                }
+            }
+        }
+
+        $finish();
+    }
+}
+
+#[test(test_silencer_fixed_update_rate)]
+module test_silencer_fixed_update_rate {
+    const DEPTH: u32 = 249;
+
+    inst clk: $tb::clock_gen;
+
+    var din_valid: logic;
+    var rate_i: logic<16>;
+    var rate_p: logic<16>;
+    var silencer_settings: settings::silencer_settings_t;
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var intensity_s: logic<8>;
+    var phase_s: logic<8>;
+    var dout_valid: logic;
+
+    var intensity_buf: logic<8> [DEPTH];
+    var phase_buf: logic<8> [DEPTH];
+    var intensity_s_buf: logic<8> [DEPTH];
+    var phase_s_buf: logic<8> [DEPTH];
+    var expect_i: logic<8> [DEPTH];
+    var expect_p: logic<8> [DEPTH];
+    var manual_rate: logic<16> [7];
+    var manual_i: logic<8> [7];
+    var manual_p: logic<8> [7];
+    var manual_repeat: logic<32> [7];
+    var manual_expect_i: logic<8> [7];
+    var manual_expect_p: logic<8> [7];
+
+    var num_manuals: u32;
+    var num_randoms: u32;
+    var n_repeat: u32;
+    var cycle_limit: u32;
+    var fed: u32;
+    var captured: u32;
+    var rnd: $tb::random::<u16>;
+
+    inst silencer_0: silencer #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        DIN_VALID: din_valid,
+        SILENCER_SETTINGS: silencer_settings,
+        INTENSITY_IN: intensity,
+        PHASE_IN: phase,
+        INTENSITY_OUT: intensity_s,
+        PHASE_OUT: phase_s,
+        DOUT_VALID: dout_valid,
+    );
+
+    initial {
+        manual_rate = '{1, 1, 256, 256, 16'hFF00, 16'hFF00, 16'hFF00};
+        manual_i = '{1, 1, 0, 255, 0, 255, 0};
+        manual_p = '{1, 1, 0, 255, 0, 128, 0};
+        manual_repeat = '{255, 1, 1, 1, 1, 1, 1};
+        manual_expect_i = '{0, 1, 0, 1, 0, 255, 0};
+        manual_expect_p = '{0, 1, 0, 255, 0, 128, 0};
+
+        num_manuals = 7;
+        num_randoms = 31;
+        cycle_limit = 1000;
+
+        silencer_settings = 0;
+        silencer_settings.FLAG[params::SILENCER_FLAG_BIT::FIXED_UPDATE_RATE_MODE] = 1;
+        din_valid = 0;
+        intensity = 0;
+        phase = 0;
+        rate_i = 0;
+        rate_p = 0;
+        clk.next(1);
+
+        for c in 0..num_manuals + num_randoms {
+            if c <: num_manuals {
+                rate_i = manual_rate[c];
+                rate_p = manual_rate[c];
+                n_repeat = manual_repeat[c];
+                for i in 0..DEPTH {
+                    intensity_buf[i] = manual_i[c];
+                    phase_buf[i] = manual_p[c];
+                    expect_i[i] = manual_expect_i[c];
+                    expect_p[i] = manual_expect_p[c];
+                }
+            } else {
+                if c == num_manuals + num_randoms - 1 {
+                    rate_i = 16'hFFFF;
+                    rate_p = 16'hFFFF;
+                    n_repeat = 1;
+                } else {
+                    rate_i = rnd.get_range(1, 16'hFFFF);
+                    rate_p = rnd.get_range(1, 16'hFFFF);
+                    n_repeat = if rate_i <: rate_p ? 32'hFFFF / rate_i + 1 : 32'hFFFF / rate_p + 1;
+                }
+                for i in 0..DEPTH {
+                    intensity_buf[i] = rnd.get_range(0, 255) as 8;
+                    phase_buf[i] = rnd.get_range(0, 255) as 8;
+                    expect_i[i] = intensity_buf[i];
+                    expect_p[i] = phase_buf[i];
+                }
+            }
+
+            silencer_settings.UPDATE_RATE_INTENSITY = rate_i;
+            silencer_settings.UPDATE_RATE_PHASE = rate_p;
+            for f in 0..n_repeat {
+                fed = 0;
+                captured = 0;
+                for _t in 0..cycle_limit {
+                    if fed <: DEPTH {
+                        din_valid = 1;
+                        intensity = intensity_buf[fed];
+                        phase = phase_buf[fed];
+                        fed = fed + 1;
+                    } else {
+                        din_valid = 0;
+                    }
+                    clk.next(1);
+                    if captured >: 0 || dout_valid {
+                        intensity_s_buf[captured] = intensity_s;
+                        phase_s_buf[captured] = phase_s;
+                        captured = captured + 1;
+                    }
+                    if fed == DEPTH && captured == DEPTH {
+                        break;
+                    }
+                }
+                $assert(captured == DEPTH);
+
+                if c <: num_manuals || f == n_repeat - 1 {
+                    for i in 0..DEPTH {
+                        $assert(intensity_s_buf[i] == expect_i[i]);
+                        $assert(phase_s_buf[i] == expect_p[i]);
+                    }
+                }
+            }
+        }
+
+        $finish();
+    }
+}

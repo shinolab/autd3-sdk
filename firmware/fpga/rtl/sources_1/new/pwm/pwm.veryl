@@ -1,0 +1,44 @@
+module pwm #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    TIME_CNT: input logic<9>,
+    UPDATE: input logic,
+    DIN_VALID: input logic,
+    PULSE_WIDTH: input logic<9>,
+    PHASE: input logic<8>,
+    PWM_OUT: output logic [DEPTH],
+) {
+    var R: logic<9> [DEPTH];
+    var F: logic<9> [DEPTH];
+
+    inst pwm_preconditioner_0: pwm_preconditioner #(
+        DEPTH,
+    ) (
+        CLK,
+        DIN_VALID,
+        PULSE_WIDTH,
+        PHASE,
+        RISE: R,
+        FALL: F,
+        DOUT_VALID: _,
+    );
+
+    for i in 0..DEPTH :gen_pwm {
+        var R_buf: logic<9>;
+        var F_buf: logic<9>;
+        always_ff (CLK) {
+            if UPDATE {
+                R_buf = R[i];
+                F_buf = F[i];
+            }
+        }
+        inst pwm_generator_0: pwm_generator (
+            CLK,
+            TIME_CNT,
+            RISE: R_buf,
+            FALL: F_buf,
+            PWM_OUT: PWM_OUT[i],
+        );
+    }
+}

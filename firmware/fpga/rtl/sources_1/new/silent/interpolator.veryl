@@ -1,0 +1,129 @@
+module interpolator #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    DIN_VALID: input logic,
+    UPDATE_RATE_INTENSITY: input logic<16>,
+    UPDATE_RATE_PHASE: input logic<16>,
+    INTENSITY_IN: input logic<8>,
+    PHASE_IN: input logic<8>,
+    INTENSITY_OUT: output logic<8>,
+    PHASE_OUT: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    enum state_t: logic<2> {
+        IDLE,
+        WAIT,
+        RUN,
+    }
+
+    #[allow(initial_assign)]
+    var current_mem: logic<32> [256];
+    #[allow(initial_assign)]
+    var dout_valid: logic;
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    var current_0: logic<32>;
+    var current_1: logic<32>;
+    var update_rate_i: logic<16>;
+    var update_rate_p: logic<16>;
+    var update_rate_i_p: signed logic<17>;
+    var update_rate_i_n: signed logic<17>;
+    var update_rate_p_p: signed logic<17>;
+    var update_rate_p_n: signed logic<17>;
+    var step_i: signed logic<17>;
+    var step_i_buf: signed logic<17>;
+    var step_p: signed logic<17>;
+    var step_p_wrapped: signed logic<17>;
+    var cnt: logic<8>;
+    var intensity_out: logic<16>;
+    var phase_out: logic<16>;
+
+    initial {
+        for i in 0..256 {
+            current_mem[i] = 0;
+        }
+        dout_valid = 0;
+        state = state_t::IDLE;
+    }
+
+    assign INTENSITY_OUT = intensity_out[15:8];
+    assign PHASE_OUT = phase_out[15:8];
+    assign DOUT_VALID = dout_valid;
+
+    function clamp (
+        value: input signed logic<17>,
+        lower: input signed logic<17>,
+        upper: input signed logic<17>,
+    ) -> signed logic<17> {
+        if value <: 17'sd0 {
+            return if lower <: value ? value : lower;
+        } else {
+            return if value <: upper ? value : upper;
+        }
+    }
+
+    always_ff (CLK) {
+        step_i = $signed({1'b0, INTENSITY_IN, 8'h00}) - $signed({1'b0, current_mem[cnt][31:16]});
+        step_p = $signed({1'b0, PHASE_IN, 8'h00}) - $signed({1'b0, current_mem[cnt][15:0]});
+        current_0 = current_mem[cnt];
+        update_rate_i = UPDATE_RATE_INTENSITY;
+        update_rate_p = UPDATE_RATE_PHASE;
+
+        step_i_buf = step_i;
+        if step_p <: 17'sd0 {
+            if -17'sd32768 <= step_p {
+                step_p_wrapped = step_p;
+            } else {
+                step_p_wrapped = {1'b1, step_p} + 18'sd65536;
+            }
+        } else {
+            if step_p <= 17'sd32768 {
+                step_p_wrapped = step_p;
+            } else {
+                step_p_wrapped = {1'b0, step_p} - 18'sd65536;
+            }
+        }
+        current_1 = current_0;
+        update_rate_i_p = $signed({1'b0, update_rate_i});
+        update_rate_i_n = -$signed({1'b0, update_rate_i});
+        update_rate_p_p = $signed({1'b0, update_rate_p});
+        update_rate_p_n = -$signed({1'b0, update_rate_p});
+
+        intensity_out = $signed({1'b0, current_1[31:16]}) + clamp(step_i_buf, update_rate_i_n, update_rate_i_p);
+        phase_out = $signed({1'b0, current_1[15:0]}) + clamp(step_p_wrapped, update_rate_p_n, update_rate_p_p);
+    }
+
+    always_ff (CLK) {
+        case state {
+            state_t::IDLE: {
+                dout_valid = 1'b0;
+                if DIN_VALID {
+                    state = state_t::WAIT;
+                    cnt = 1;
+                } else {
+                    cnt = 0;
+                }
+            }
+            state_t::WAIT: {
+                cnt = cnt + 1;
+                state = state_t::RUN;
+            }
+            state_t::RUN: {
+                cnt = cnt + 1;
+                dout_valid = 1'b1;
+                state = if cnt == DEPTH + 1 ? state_t::IDLE : state;
+            }
+            default: {
+                state = state_t::IDLE;
+            }
+        }
+    }
+
+    always_ff (CLK) {
+        if dout_valid {
+            current_mem[cnt - 3] = {intensity_out, phase_out};
+        }
+    }
+}

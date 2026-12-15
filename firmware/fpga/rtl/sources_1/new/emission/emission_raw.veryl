@@ -1,0 +1,77 @@
+module emission_raw #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    START: input logic,
+    IDX: input logic<16>,
+    EMISSION_BUS: modport emission_bus_if::out_raw_port,
+    INTENSITY: output logic<8>,
+    PHASE: output logic<8>,
+    DOUT_VALID: output logic,
+) {
+    enum state_t: logic<2> {
+        WAITING,
+        BRAM_WAIT_0,
+        BRAM_WAIT_1,
+        RUN,
+    }
+
+    var intensity: logic<8>;
+    var phase: logic<8>;
+    var dout_valid: logic;
+    var data_out: logic<64>;
+    var word: logic<16>;
+    var addr: logic<8>;
+    var cnt: logic<$clog2(DEPTH)>;
+    #[sv("fsm_encoding = \"none\"")]
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    initial {
+        state = state_t::WAITING;
+    }
+
+    assign EMISSION_BUS.RAW_IDX = IDX[9:0];
+    assign EMISSION_BUS.RAW_ADDR = addr;
+    assign EMISSION_BUS.RAW_RD_EN = state != state_t::WAITING;
+    assign data_out = EMISSION_BUS.VALUE;
+    assign word = data_out[cnt[1:0] step 16];
+
+    assign INTENSITY = intensity;
+    assign PHASE = phase;
+    assign DOUT_VALID = dout_valid;
+
+    always_ff (CLK) {
+        case state {
+            state_t::WAITING: {
+                dout_valid = 1'b0;
+                if START {
+                    addr = 0;
+                    state = state_t::BRAM_WAIT_0;
+                }
+            }
+            state_t::BRAM_WAIT_0: {
+                addr = addr + 1;
+                state = state_t::BRAM_WAIT_1;
+            }
+            state_t::BRAM_WAIT_1: {
+                cnt = 0;
+                addr = addr + 1;
+                state = state_t::RUN;
+            }
+            state_t::RUN: {
+                addr = addr + 1;
+                dout_valid = 1;
+                cnt = cnt + 1;
+                intensity = word[15:8];
+                phase = word[7:0];
+                if cnt == DEPTH - 1 {
+                    state = state_t::WAITING;
+                }
+            }
+            default: {
+                state = state_t::WAITING;
+            }
+        }
+    }
+}

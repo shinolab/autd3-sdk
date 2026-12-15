@@ -1,0 +1,146 @@
+module pwm_preconditioner #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    DIN_VALID: input logic,
+    PULSE_WIDTH: input logic<9>,
+    PHASE: input logic<8>,
+    RISE: output logic<9> [DEPTH],
+    FALL: output logic<9> [DEPTH],
+    DOUT_VALID: output logic,
+) {
+    enum state_t: logic<2> {
+        IDLE,
+        RUN,
+        DONE,
+    }
+
+    var s_rise: logic<9>;
+    var s_fall: logic<9>;
+    var cnt: logic<$clog2(DEPTH + 1)>;
+    #[allow(initial_assign)]
+    var state: state_t;
+
+    initial {
+        state = state_t::IDLE;
+    }
+
+    always_ff (CLK) {
+        s_rise = {1'b1, PHASE, 1'b0} - {2'b00, PULSE_WIDTH[8:1]};
+        s_fall = {1'b0, PHASE, 1'b0} + {2'b00, PULSE_WIDTH[8:1]} + PULSE_WIDTH[0];
+    }
+
+    always_ff (CLK) {
+        case state {
+            state_t::IDLE: {
+                DOUT_VALID = 1'b0;
+                cnt = 0;
+                state = if DIN_VALID ? state_t::RUN : state;
+            }
+            state_t::RUN: {
+                cnt = cnt + 1;
+                RISE[cnt] = s_rise;
+                FALL[cnt] = s_fall;
+                state = if cnt == DEPTH - 1 ? state_t::DONE : state;
+            }
+            state_t::DONE: {
+                DOUT_VALID = 1'b1;
+                state = state_t::IDLE;
+            }
+            default: {
+                state = state_t::IDLE;
+            }
+        }
+    }
+}
+
+#[test(test_pwm_preconditioner)]
+module test_pwm_preconditioner {
+    const DEPTH: u32 = 249;
+    const T: u32 = 512;
+
+    inst clk: $tb::clock_gen;
+
+    var din_valid: logic;
+    var pulse_width: logic<9>;
+    var phase: logic<8>;
+    var rise: logic<9> [DEPTH];
+    var fall: logic<9> [DEPTH];
+    var dout_valid: logic;
+
+    var pulse_width_buf: logic<9> [DEPTH];
+    var phase_buf: logic<8> [DEPTH];
+    var manual: logic<32> [8, 4];
+    var rise_e: logic<32>;
+    var fall_e: logic<32>;
+    var rnd: $tb::random::<u16>;
+    var iterations: u32;
+
+    inst dut: pwm_preconditioner #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        DIN_VALID: din_valid,
+        PULSE_WIDTH: pulse_width,
+        PHASE: phase,
+        RISE: rise,
+        FALL: fall,
+        DOUT_VALID: dout_valid,
+    );
+
+    initial {
+        manual[0] = '{T / 2, T / 2, T / 2 - T / 4, T / 2 + T / 4};
+        manual[1] = '{T / 2 - 1, T / 2, T / 2 - T / 4 + 1, T / 2 + T / 4};
+        manual[2] = '{1, T / 2, T / 2, T / 2 + 1};
+        manual[3] = '{0, T / 2, T / 2, T / 2};
+        manual[4] = '{T / 2, T / 4, 0, T / 2};
+        manual[5] = '{T / 2, T / 2 + T / 4, T / 2, 0};
+        manual[6] = '{T / 2, 2, T / 2 + T / 4 + 2, T / 4 + 2};
+        manual[7] = '{T / 2, T - 2, T / 2 + T / 4 - 2, T / 4 - 2};
+
+        din_valid = 0;
+        clk.next(1);
+
+        iterations = 5008;
+        for n in 0..iterations {
+            for i in 0..DEPTH {
+                if n <: 8 {
+                    pulse_width_buf[i] = if i == 0 ? manual[n][0] : 0;
+                    phase_buf[i] = if i == 0 ? manual[n][1] / 2 : 0;
+                } else {
+                    pulse_width_buf[i] = rnd.get_range(0, T - 1) as 9;
+                    phase_buf[i] = rnd.get_range(0, T / 2 - 1) as 8;
+                }
+            }
+
+            for i in 0..DEPTH {
+                din_valid = 1;
+                pulse_width = pulse_width_buf[i];
+                phase = phase_buf[i];
+                clk.next(1);
+            }
+            din_valid = 0;
+
+            for _w in 0..4 {
+                clk.next(1);
+                if dout_valid {
+                    break;
+                }
+            }
+            $assert(dout_valid);
+
+            if n <: 8 {
+                $assert(rise[0] == manual[n][2]);
+                $assert(fall[0] == manual[n][3]);
+            }
+            for i in 0..DEPTH {
+                rise_e = (T + phase_buf[i] * 2 - pulse_width_buf[i] / 2) % T;
+                fall_e = (phase_buf[i] * 2 + (pulse_width_buf[i] + 1) / 2) % T;
+                $assert(rise[i] == rise_e);
+                $assert(fall[i] == fall_e);
+            }
+        }
+
+        $finish();
+    }
+}

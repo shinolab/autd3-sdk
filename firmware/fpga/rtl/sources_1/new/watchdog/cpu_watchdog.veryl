@@ -1,0 +1,476 @@
+module cpu_watchdog #(
+    param CYCLES_PER_MS: i32 = params::SyncCycleTicks,
+) (
+    BUS_CLK: input 'bus clock,
+    CLK: input 'sys clock,
+    EN: input 'bus logic,
+    WE: input 'bus logic,
+    ADDR: input 'bus logic<8>,
+    DATA_IN: input 'bus logic<16>,
+    DATA_OUT: output 'bus logic<16>,
+    FIRED: output 'sys logic,
+) {
+    import params::*;
+
+    #[allow(initial_assign)]
+    var timeout_reg: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var kick_req: 'bus logic;
+    #[allow(initial_assign)]
+    var timeout_req: 'bus logic;
+    #[allow(initial_assign)]
+    var release_req: 'bus logic;
+    #[allow(initial_assign)]
+    var rdata: 'bus logic<16>;
+
+    #[allow(initial_assign)]
+    var fired: 'sys logic;
+    #[allow(initial_assign)]
+    var count: 'sys logic<8>;
+    #[allow(initial_assign)]
+    var count_gray: 'sys logic<8>;
+
+    var fired_sync: 'bus logic;
+    var count_gray_sync: 'bus logic<8>;
+
+    initial {
+        timeout_reg = 16'd0;
+        kick_req = 1'b0;
+        timeout_req = 1'b0;
+        release_req = 1'b0;
+        rdata = 16'd0;
+        fired = 1'b0;
+        count = 8'd0;
+        count_gray = 8'd0;
+    }
+
+    unsafe (cdc) {
+        inst fired_cdc: cdc_sync (
+            CLK: BUS_CLK,
+            D: fired,
+            Q: fired_sync,
+        );
+
+        inst count_gray_cdc: cdc_sync #(
+            WIDTH: 8,
+        ) (
+            CLK: BUS_CLK,
+            D: count_gray,
+            Q: count_gray_sync,
+        );
+    }
+
+    function gray_to_bin (
+        gray: input logic<8>,
+    ) -> logic<8> {
+        var bin: logic<8>;
+        bin[7] = gray[7];
+        for i in rev 0..7 {
+            bin[i] = bin[i + 1] ^ gray[i];
+        }
+        return bin;
+    }
+
+    assign DATA_OUT = rdata;
+    assign FIRED = fired;
+
+    always_ff (BUS_CLK) {
+        if WE & EN {
+            case ADDR {
+                ADDR_WATCHDOG::KICK: kick_req = ~kick_req;
+                ADDR_WATCHDOG::TIMEOUT: {
+                    timeout_reg = DATA_IN;
+                    timeout_req = ~timeout_req;
+                }
+                ADDR_WATCHDOG::RELEASE: release_req = ~release_req;
+                default: {}
+            }
+        }
+        if EN {
+            rdata = if ADDR == ADDR_WATCHDOG::STATE ? {gray_to_bin(count_gray_sync), 7'd0, fired_sync} : 16'd0;
+        }
+    }
+
+    var kicked: 'sys logic;
+    var timeout_written: 'sys logic;
+    var released: 'sys logic;
+
+    unsafe (cdc) {
+        inst kick_cdc: cdc_toggle (
+            CLK: CLK,
+            TOGGLE: kick_req,
+            PULSE: kicked,
+        );
+
+        inst timeout_cdc: cdc_toggle (
+            CLK: CLK,
+            TOGGLE: timeout_req,
+            PULSE: timeout_written,
+        );
+
+        inst release_cdc: cdc_toggle (
+            CLK: CLK,
+            TOGGLE: release_req,
+            PULSE: released,
+        );
+    }
+
+    #[allow(initial_assign)]
+    var timeout: 'sys logic<16>;
+    #[allow(initial_assign)]
+    var prescaler: 'sys logic<$clog2(CYCLES_PER_MS)>;
+    #[allow(initial_assign)]
+    var elapsed_ms: 'sys logic<16>;
+
+    initial {
+        timeout = 16'd0;
+        prescaler = '0;
+        elapsed_ms = 16'd0;
+    }
+
+    unsafe (cdc) {
+        always_ff (CLK) {
+            if timeout_written {
+                timeout = timeout_reg;
+            }
+            if released {
+                fired = 1'b0;
+            }
+
+            if kicked | timeout_written | released | fired | (timeout == 16'd0) {
+                prescaler = '0;
+                elapsed_ms = 16'd0;
+            } else {
+                if prescaler == CYCLES_PER_MS - 1 {
+                    prescaler = '0;
+                    elapsed_ms = elapsed_ms + 16'd1;
+                } else {
+                    prescaler = prescaler + 1'b1;
+                }
+                if elapsed_ms >= timeout {
+                    fired = 1'b1;
+                    if count != 8'hFF {
+                        count = count + 8'd1;
+                    }
+                }
+            }
+
+            count_gray = count ^ {1'b0, count[7:1]};
+        }
+    }
+}
+
+#[test(test_cpu_watchdog)]
+module test_cpu_watchdog {
+    import params::*;
+
+    const C: u32 = 1024;
+
+    inst clk: $tb::clock_gen;
+
+    var en: logic;
+    var we: logic;
+    var addr: logic<8>;
+    var data_in: logic<16>;
+    var data_out: logic<16>;
+    var fired: logic;
+
+    var ms0_99: u32;
+    var ms1: u32;
+    var ms1_99: u32;
+    var ms2_1: u32;
+    var ms2_9: u32;
+    var ms2_99: u32;
+    var ms3_1: u32;
+    var ms4_1: u32;
+    var ms5: u32;
+    var num_kicks: u32;
+    var num_refires: u32;
+    var elapsed: u32;
+
+    unsafe (cdc) {
+        inst dut: cpu_watchdog #(
+            CYCLES_PER_MS: C,
+        ) (
+            BUS_CLK: clk,
+            CLK: clk,
+            EN: en,
+            WE: we,
+            ADDR: addr,
+            DATA_IN: data_in,
+            DATA_OUT: data_out,
+            FIRED: fired,
+        );
+    }
+
+    initial {
+        ms0_99 = 99 * C / 100;
+        ms1 = C;
+        ms1_99 = 199 * C / 100;
+        ms2_1 = 21 * C / 10;
+        ms2_9 = 29 * C / 10;
+        ms2_99 = 299 * C / 100;
+        ms3_1 = 31 * C / 10;
+        ms4_1 = 41 * C / 10;
+        ms5 = 5 * C;
+        num_kicks = 10;
+        num_refires = 257;
+        en = 1'b0;
+        we = 1'b0;
+        addr = 8'd0;
+        data_in = 16'd0;
+
+        clk.next(16);
+
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b0);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd0);
+        for _c in 0..ms5 {
+            clk.next(1);
+            $assert(fired == 1'b0);
+        }
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b0);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd0);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::TIMEOUT;
+        data_in = 16'd2;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::TIMEOUT;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out == 16'd0);
+
+        for _i in 0..num_kicks {
+            for _c in 0..ms1 {
+                clk.next(1);
+                $assert(fired == 1'b0);
+            }
+            en = 1'b1;
+            we = 1'b1;
+            addr = ADDR_WATCHDOG::KICK;
+            data_in = 16'd0;
+            clk.next(1);
+            en = 1'b0;
+            we = 1'b0;
+        }
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b0);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd0);
+
+        $assert(fired == 1'b0);
+        elapsed = 0;
+        for _c in 0..ms3_1 + 1 {
+            if fired {
+                break;
+            }
+            clk.next(1);
+            elapsed = elapsed + 1;
+        }
+        $assert(fired == 1'b1);
+        $assert(elapsed >= ms1_99);
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b1);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd1);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::KICK;
+        data_in = 16'd0;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        $assert(fired == 1'b1);
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::TIMEOUT;
+        data_in = 16'd0;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        $assert(fired == 1'b1);
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b1);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd1);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::RELEASE;
+        data_in = 16'd0;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        $assert(fired == 1'b0);
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b0);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd1);
+        for _c in 0..ms5 {
+            clk.next(1);
+            $assert(fired == 1'b0);
+        }
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::TIMEOUT;
+        data_in = 16'd3;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        for _c in 0..ms2_9 {
+            clk.next(1);
+            $assert(fired == 1'b0);
+        }
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::TIMEOUT;
+        data_in = 16'd3;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        $assert(fired == 1'b0);
+        elapsed = 0;
+        for _c in 0..ms4_1 + 1 {
+            if fired {
+                break;
+            }
+            clk.next(1);
+            elapsed = elapsed + 1;
+        }
+        $assert(fired == 1'b1);
+        $assert(elapsed >= ms2_99);
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b1);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd2);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::TIMEOUT;
+        data_in = 16'd1;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::RELEASE;
+        data_in = 16'd0;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        $assert(fired == 1'b0);
+        $assert(fired == 1'b0);
+        elapsed = 0;
+        for _c in 0..ms2_1 + 1 {
+            if fired {
+                break;
+            }
+            clk.next(1);
+            elapsed = elapsed + 1;
+        }
+        $assert(fired == 1'b1);
+        $assert(elapsed >= ms0_99);
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b1);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd3);
+
+        for _n in 0..num_refires {
+            en = 1'b1;
+            we = 1'b1;
+            addr = ADDR_WATCHDOG::RELEASE;
+            data_in = 16'd0;
+            clk.next(1);
+            en = 1'b0;
+            we = 1'b0;
+            clk.next(8);
+            $assert(fired == 1'b0);
+            $assert(fired == 1'b0);
+            elapsed = 0;
+            for _c in 0..ms2_1 + 1 {
+                if fired {
+                    break;
+                }
+                clk.next(1);
+                elapsed = elapsed + 1;
+            }
+            $assert(fired == 1'b1);
+            $assert(elapsed >= ms0_99);
+        }
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b1);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd255);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_WATCHDOG::RELEASE;
+        data_in = 16'd0;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        $assert(fired == 1'b0);
+        clk.next(8);
+        en = 1'b1;
+        addr = ADDR_WATCHDOG::STATE;
+        clk.next(1);
+        en = 1'b0;
+        $assert(data_out[0] == 1'b0);
+        $assert(data_out[7:1] == 7'd0);
+        $assert(data_out[15:8] == 8'd255);
+
+        $finish();
+    }
+}

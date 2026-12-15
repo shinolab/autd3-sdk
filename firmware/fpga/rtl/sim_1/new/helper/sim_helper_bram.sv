@@ -23,11 +23,6 @@ module sim_helper_bram #(
   assign memory_bus.BRAM_ADDR = CPU_ADDR[16:1];
   assign memory_bus.DATA_IN = CPU_DATA;
 
-  logic cpu_rd = 1'b0;
-  logic cpu_rdwr = 1'b0;
-  assign memory_bus.RD_N = ~cpu_rd;
-  assign memory_bus.RDWR = cpu_rdwr;
-
   logic bus_active = 1'b0;
 
   task automatic bram_write(input logic [7:0] select, input logic [13:0] addr, input logic [15:0] data_in);
@@ -59,13 +54,9 @@ module sim_helper_bram #(
     bram_addr <= {select, 8'h00} | {2'b00, addr};
     CPU_CN <= 0;
     bus_data_reg <= 16'bzzzzzzzzzzzzzzzz;
-    cpu_rd <= 1'b1;
-    cpu_rdwr <= 1'b1;
     repeat (4) @(posedge CPU_CKIO);
-    data_out = memory_bus.CPU_DATA;
+    data_out = memory_bus.DATA_OUT;
     @(negedge CPU_CKIO);
-    cpu_rd   <= 1'b0;
-    cpu_rdwr <= 1'b0;
     bus_active = 1'b0;
   endtask
 

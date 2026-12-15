@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 use crate::util::run;
 
-pub(crate) const PARAMS_SVH_REL: &str = "firmware/fpga/rtl/sources_1/new/headers/params.svh";
+pub(crate) const PARAMS_VERYL_REL: &str = "firmware/fpga/rtl/sources_1/new/headers/params.veryl";
 const IP_DIR_REL: &str = "firmware/fpga/rtl/sources_1/ip";
 
 struct IpConst {
@@ -47,65 +47,55 @@ enum TypedKind {
 }
 
 struct Typed {
-    sv: &'static str,
+    name: &'static str,
     rust: &'static str,
-    prefix: &'static str,
     kind: TypedKind,
 }
 
 const TYPED_ENUMS: &[Typed] = &[
     Typed {
-        sv: "fpga_state_bit_t",
+        name: "FPGA_STATE_BIT",
         rust: "FpgaStateFlags",
-        prefix: "FPGA_STATE_BIT_",
         kind: TypedKind::Flags("u8"),
     },
     Typed {
-        sv: "silencer_mode_bit_t",
+        name: "SILENCER_FLAG_BIT",
         rust: "SilencerFlags",
-        prefix: "SILENCER_FLAG_BIT_",
         kind: TypedKind::Flags("u8"),
     },
     Typed {
-        sv: "transition_mode_t",
+        name: "TRANSITION_MODE",
         rust: "TransitionModeKind",
-        prefix: "TRANSITION_MODE_",
         kind: TypedKind::Enum,
     },
     Typed {
-        sv: "emission_type_t",
+        name: "EMISSION_TYPE",
         rust: "EmissionType",
-        prefix: "EMISSION_TYPE_",
         kind: TypedKind::Enum,
     },
     Typed {
-        sv: "debug_type_t",
+        name: "GPIO_O_TYPE",
         rust: "GpioOutType",
-        prefix: "GPIO_O_TYPE_",
         kind: TypedKind::Enum,
     },
     Typed {
-        sv: "ctl_flag_bit_t",
+        name: "CTL_FLAG_BIT",
         rust: "CtlFlags",
-        prefix: "CTL_FLAG_BIT_",
         kind: TypedKind::Flags("u16"),
     },
     Typed {
-        sv: "bram_select_t",
+        name: "BRAM_SELECT",
         rust: "BramSelect",
-        prefix: "BRAM_SELECT_",
         kind: TypedKind::Enum,
     },
     Typed {
-        sv: "flash_op_t",
+        name: "FLASH_OP",
         rust: "FlashOp",
-        prefix: "FLASH_OP_",
         kind: TypedKind::Enum,
     },
     Typed {
-        sv: "flash_err_t",
+        name: "FLASH_ERR",
         rust: "FlashErr",
-        prefix: "FLASH_ERR_",
         kind: TypedKind::Enum,
     },
 ];
@@ -194,7 +184,7 @@ fn to_value(value: &str) -> String {
     group_decimal(value)
 }
 
-fn parse_member(s: &str) -> Option<Const> {
+fn parse_member(enum_name: &str, s: &str) -> Option<Const> {
     let s = s.trim();
     let s = s.strip_suffix(',').unwrap_or(s);
     let (lhs, rhs) = s.split_once('=')?;
@@ -204,16 +194,9 @@ fn parse_member(s: &str) -> Option<Const> {
         return None;
     }
     Some(Const {
-        name: name.to_string(),
+        name: format!("{enum_name}_{name}"),
         value: value.to_string(),
     })
-}
-
-fn enum_name(line: &str) -> Option<String> {
-    let idx = line.rfind('}')?;
-    let after = line[idx + 1..].trim();
-    let name = after.strip_suffix(';').unwrap_or(after).trim();
-    is_ident(name).then(|| name.to_string())
 }
 
 fn xci_value_str<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -271,7 +254,7 @@ fn emit_flags<'a>(
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn gen_param(root: &Path) -> Result<()> {
-    fn parse_localparam(line: &str) -> Option<Const> {
+    fn parse_const(line: &str) -> Option<Const> {
         fn is_float(v: &str) -> bool {
             let b = v.as_bytes();
             if b.len() < 3 {
@@ -282,9 +265,9 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
             })
         }
 
-        let rest = line.strip_prefix("localparam ")?;
+        let rest = line.strip_prefix("const ")?;
         let (decl, valpart) = rest.split_once(" = ")?;
-        let name = decl.split_whitespace().last()?;
+        let name = decl.split(':').next()?.trim();
         if !is_ident(name) {
             return None;
         }
@@ -359,9 +342,9 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
         Some(int.parse::<u64>().ok()? * 1_000_000 + frac_hz)
     }
 
-    let svh = root.join(PARAMS_SVH_REL);
-    let text = std::fs::read_to_string(&svh)
-        .with_context(|| format!("failed to read {}", svh.display()))?;
+    let params = root.join(PARAMS_VERYL_REL);
+    let text = std::fs::read_to_string(&params)
+        .with_context(|| format!("failed to read {}", params.display()))?;
 
     let mut ip_consts = Vec::with_capacity(IP_CONSTS.len());
     for ic in IP_CONSTS {
@@ -429,43 +412,29 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
         value: hz.to_string(),
     }];
     let mut consts = Vec::new();
-    let mut enums = Vec::new();
+    let mut enums: Vec<Enum> = Vec::new();
     let mut read_enum = false;
-    let mut enum_consts: Vec<Const> = Vec::new();
 
     for raw in text.lines() {
         let line = raw.trim();
-        if let Some(c) = parse_localparam(line) {
+        if let Some(c) = parse_const(line) {
             consts.push(c);
-        } else if line.starts_with("typedef enum") {
-            read_enum = true;
-            enum_consts = Vec::new();
-            if let Some(open) = line.find('{')
-                && let Some(close) = line[open + 1..].find('}')
-                && let Some(c) = parse_member(&line[open + 1..][..close])
-            {
-                enum_consts.push(c);
-            }
-            if line.contains('}') {
-                read_enum = false;
-                if let Some(name) = enum_name(line) {
-                    enums.push(Enum {
-                        name,
-                        consts: std::mem::take(&mut enum_consts),
-                    });
-                }
+        } else if let Some(rest) = line.strip_prefix("enum ") {
+            let name = rest.split(':').next().unwrap_or_default().trim();
+            if is_ident(name) {
+                read_enum = true;
+                enums.push(Enum {
+                    name: name.to_string(),
+                    consts: Vec::new(),
+                });
             }
         } else if read_enum {
             if line.starts_with('}') {
                 read_enum = false;
-                if let Some(name) = enum_name(line) {
-                    enums.push(Enum {
-                        name,
-                        consts: std::mem::take(&mut enum_consts),
-                    });
-                }
-            } else if let Some(c) = parse_member(line) {
-                enum_consts.push(c);
+            } else if let Some(e) = enums.last_mut()
+                && let Some(c) = parse_member(&e.name, line)
+            {
+                e.consts.push(c);
             }
         }
     }
@@ -476,10 +445,10 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
         )
     };
     let mut wire = header(
-        &format!("{PARAMS_SVH_REL} and the IP .xci files"),
+        &format!("{PARAMS_VERYL_REL} and the IP .xci files"),
         "Client-facing wire constants shared with the firmware.",
     );
-    let mut fw = header(PARAMS_SVH_REL, "Firmware-internal FPGA register map.");
+    let mut fw = header(PARAMS_VERYL_REL, "Firmware-internal FPGA register map.");
     fw.push_str("pub use autd3_cpu_wire::fpga_params::*;\n");
     for c in consts.iter().filter(|c| function_bit(&c.name).is_none()) {
         emit(
@@ -510,13 +479,11 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
             (&mut wire, "crate")
         };
         out.push('\n');
-        if let Some(typed) = TYPED_ENUMS.iter().find(|t| t.sv == e.name) {
-            let members = e.consts.iter().map(|c| {
-                (
-                    c.name.strip_prefix(typed.prefix).unwrap_or(&c.name),
-                    &*c.value,
-                )
-            });
+        if let Some(typed) = TYPED_ENUMS.iter().find(|t| t.name == e.name) {
+            let members = e
+                .consts
+                .iter()
+                .map(|c| (&c.name[e.name.len() + 1..], &*c.value));
             match typed.kind {
                 TypedKind::Flags(repr) => emit_flags(out, typed.rust, repr, members),
                 TypedKind::Enum => {

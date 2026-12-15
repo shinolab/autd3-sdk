@@ -1,23 +1,25 @@
-`timescale 1ns / 1ps
-`default_nettype none
 module cdc_toggle (
-    input  wire CLK,
-    input  wire TOGGLE,
-    output wire PULSE
+    input var logic CLK,
+    input var logic TOGGLE,
+    output var logic PULSE
 );
+    logic toggle_sync;
 
-  logic toggle_sync;
-  logic toggle_seen = 1'b0;
+    logic toggle_seen;
 
-  cdc_sync cdc_sync (
-      .CLK(CLK),
-      .D  (TOGGLE),
-      .Q  (toggle_sync)
-  );
+    initial begin
+        toggle_seen = 1'b0;
+    end
 
-  assign PULSE = toggle_seen != toggle_sync;
+    cdc_sync cdc_sync_0 (
+        .CLK (CLK),
+        .D (TOGGLE),
+        .Q (toggle_sync)
+    );
 
-  always_ff @(posedge CLK) toggle_seen <= toggle_sync;
+    always_comb PULSE = toggle_seen != toggle_sync;
 
+    always @ (posedge CLK) begin
+        toggle_seen <= toggle_sync;
+    end
 endmodule
-`default_nettype wire

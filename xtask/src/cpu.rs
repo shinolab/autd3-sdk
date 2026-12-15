@@ -24,7 +24,7 @@ pub(crate) enum CpuCmd {
         )]
         loom: bool,
     },
-    #[command(about = "Regenerate `fw/src/fpga_params.rs` from the FPGA `params.svh`")]
+    #[command(about = "Regenerate `fw/src/fpga_params.rs` from the FPGA `params.veryl`")]
     GenParam,
     #[command(about = "Clippy the firmware")]
     Lint {

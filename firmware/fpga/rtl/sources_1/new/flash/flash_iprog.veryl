@@ -1,0 +1,72 @@
+module flash_iprog (
+    CLK: input clock,
+    START: input logic,
+    ICAP_CSIB: output logic,
+    ICAP_I: output logic<32>,
+) {
+    const NumWords: u32 = 8;
+
+    #[allow(initial_assign)]
+    var idx: logic<4>;
+    #[allow(initial_assign)]
+    var active: logic;
+    #[allow(initial_assign)]
+    var csib: logic;
+    #[allow(initial_assign)]
+    var data: logic<32>;
+
+    initial {
+        idx = 4'd0;
+        active = 1'b0;
+        csib = 1'b1;
+        data = 32'hFFFFFFFF;
+    }
+
+    assign ICAP_CSIB = csib;
+    assign ICAP_I = data;
+
+    function sequence_word (
+        i: input logic<4>,
+    ) -> logic<32> {
+        case i {
+            4'd0: return 32'hFFFFFFFF;
+            4'd1: return 32'hAA995566;
+            4'd2: return 32'h20000000;
+            4'd3: return 32'h30020001;
+            4'd4: return 32'h00000000;
+            4'd5: return 32'h30008001;
+            4'd6: return 32'h0000000F;
+            4'd7: return 32'h20000000;
+            default: return 32'h00000000;
+        }
+    }
+
+    function bit_swap (
+        w: input logic<32>,
+    ) -> logic<32> {
+        var s: logic<32>;
+        for i in 0..4 {
+            for b in 0..8 {
+                s[i * 8 + b] = w[i * 8 + 7 - b];
+            }
+        }
+        return s;
+    }
+
+    always_ff (CLK) {
+        if !active {
+            csib = 1'b1;
+            idx = 4'd0;
+            if START {
+                active = 1'b1;
+            }
+        } else {
+            csib = 1'b0;
+            data = bit_swap(sequence_word(idx));
+            idx = idx + 4'd1;
+            if idx == (NumWords - 1) as 4 {
+                active = 1'b0;
+            }
+        }
+    }
+}

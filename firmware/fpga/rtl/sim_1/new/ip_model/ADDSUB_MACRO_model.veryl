@@ -1,0 +1,23 @@
+module ADDSUB_MACRO_model #(
+    param WIDTH: u32 = 16,
+) (
+    CLK: input clock,
+    A: input logic<WIDTH>,
+    B: input logic<WIDTH>,
+    ADD_SUB: input logic,
+    RESULT: output logic<WIDTH>,
+) {
+    var a: logic<WIDTH>;
+    var b: logic<WIDTH>;
+    var add: logic;
+    var s: logic<WIDTH>;
+
+    assign RESULT = s;
+
+    always_ff (CLK) {
+        a = A;
+        b = B;
+        add = ADD_SUB;
+        s = if add ? a + b : a - b;
+    }
+}

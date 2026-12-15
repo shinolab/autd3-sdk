@@ -1,0 +1,311 @@
+module modulation #(
+    param DEPTH: u32 = 249,
+) (
+    CLK: input clock,
+    SYS_TIME: input logic<57>,
+    MOD_SETTINGS: input settings::mod_settings_t,
+    DIN_VALID: input logic,
+    INTENSITY_IN: input logic<8>,
+    INTENSITY_OUT: output logic<8>,
+    PHASE_IN: input logic<8>,
+    PHASE_OUT: output logic<8>,
+    DOUT_VALID: output logic,
+    MOD_BUS: modport modulation_bus_if::out_port,
+    PHASE_CORR_BUS: modport phase_corr_bus_if::out_port,
+    GPIO_IN: input logic [4],
+    STOP: output logic,
+    TRANSITION_PENDING: output logic,
+    EXT_ACTIVE: output logic,
+    DEBUG_IDX: output logic<16>,
+    DEBUG_BANK: output logic,
+) {
+    var update_settings: logic;
+    var stop: logic;
+    var bank: logic;
+    var sync_idx: logic<16> [params::NumBanks];
+    var idx: logic<16> [params::NumBanks];
+
+    inst swapchain_timer_0: swapchain_timer (
+        CLK,
+        UPDATE_SETTINGS_IN: MOD_SETTINGS.UPDATE,
+        SYS_TIME,
+        CYCLE: MOD_SETTINGS.CYCLE,
+        FREQ_DIV: MOD_SETTINGS.FREQ_DIV,
+        IDX: sync_idx,
+        UPDATE_SETTINGS_OUT: update_settings,
+    );
+
+    inst swapchain_0: swapchain (
+        CLK,
+        SYS_TIME,
+        UPDATE_SETTINGS: update_settings,
+        REQ_RD_BANK: MOD_SETTINGS.REQ_RD_BANK,
+        TRANSITION_MODE: MOD_SETTINGS.TRANSITION_MODE,
+        TRANSITION_VALUE: MOD_SETTINGS.TRANSITION_VALUE,
+        CYCLE: MOD_SETTINGS.CYCLE,
+        REP: MOD_SETTINGS.REP,
+        SYNC_IDX: sync_idx,
+        GPIO_IN,
+        STOP: stop,
+        TRANSITION_PENDING,
+        EXT_ACTIVE,
+        BANK: bank,
+        IDX: idx,
+    );
+
+    assign STOP = stop;
+
+    inst modulation_multiplier_0: modulation_multiplier #(
+        DEPTH: DEPTH,
+    ) (
+        CLK,
+        DIN_VALID,
+        INTENSITY_IN,
+        INTENSITY_OUT,
+        DOUT_VALID,
+        MOD_BUS,
+        IDX: idx,
+        BANK: bank,
+        STOP: stop,
+        DEBUG_IDX,
+        DEBUG_BANK,
+    );
+
+    inst phase_correction_0: phase_correction #( DEPTH: DEPTH ) ( CLK, PHASE_CORR_BUS, DIN_VALID, PHASE_IN, PHASE_OUT );
+}
+
+#[test(test_modulation)]
+module test_modulation {
+    const DEPTH: u32 = 249;
+    const SIZE: u32 = 256;
+
+    inst clk: $tb::clock_gen;
+
+    var rnd: $tb::random::<u16>;
+
+    inst mod_bus: modulation_bus_if;
+    inst phase_corr_bus: phase_corr_bus_if;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+    #[allow(initial_assign)]
+    var stop_debug: logic;
+    #[allow(initial_assign)]
+    var din_valid_prev: logic;
+
+    var mod_settings: settings::mod_settings_t;
+    var gpio_in: logic [4];
+    var din_valid: logic;
+    var intensity_in: logic<8>;
+    var phase_in: logic<8>;
+    var dout_valid: logic;
+    var intensity_out: logic<8>;
+    var phase_out: logic<8>;
+    var idx_debug: logic<16>;
+    var bank_debug: logic;
+    var stop: logic;
+
+    var mod_mem: logic<8> [2, 256];
+    var mod_r1: logic<8> [2];
+    var mod_r2: logic<8> [2];
+    var pc_mem: logic<8> [256];
+    var pc_r1: logic<8>;
+    var pc_r2: logic<8>;
+
+    var cycle_buf: u32 [2];
+    var freq_div_buf: u32 [2];
+    var intensity_buf: logic<8> [DEPTH];
+    var phase_buf: logic<8> [DEPTH];
+
+    var depth_v: u32;
+    var size_v: u32;
+    var num_segs: u32;
+    var max_frame: u32;
+    var req_bank: u32;
+    var num_frames: u32;
+    var j: u32;
+    var st: u32;
+    var fed: u32;
+    var checked: u32;
+    var started: u32;
+    var mod_value: u32;
+    var expect_i: u32;
+    var expect_p: logic<8>;
+
+    inst dut: modulation #(
+        DEPTH: DEPTH,
+    ) (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        MOD_SETTINGS: mod_settings,
+        DIN_VALID: din_valid,
+        INTENSITY_IN: intensity_in,
+        INTENSITY_OUT: intensity_out,
+        PHASE_IN: phase_in,
+        PHASE_OUT: phase_out,
+        DOUT_VALID: dout_valid,
+        MOD_BUS: mod_bus,
+        PHASE_CORR_BUS: phase_corr_bus,
+        GPIO_IN: gpio_in,
+        STOP: stop,
+        TRANSITION_PENDING: _,
+        EXT_ACTIVE: _,
+        DEBUG_IDX: idx_debug,
+        DEBUG_BANK: bank_debug,
+    );
+
+    assign mod_bus.VALUE = mod_r2[mod_bus.BANK];
+    assign phase_corr_bus.VALUE = pc_r2;
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+        din_valid_prev = din_valid;
+        if din_valid & ~din_valid_prev {
+            stop_debug = stop;
+        }
+        for b in 0..2 {
+            if mod_bus.RD_EN && mod_bus.BANK == b {
+                mod_r1[b] = mod_mem[b][mod_bus.IDX[7:0]];
+                mod_r2[b] = mod_r1[b];
+            }
+        }
+        if phase_corr_bus.RD_EN {
+            pc_r1 = pc_mem[phase_corr_bus.IDX];
+            pc_r2 = pc_r1;
+        }
+    }
+
+    initial {
+        sys_time = 57'd1;
+        stop_debug = 1'b0;
+        din_valid_prev = 1'b0;
+        depth_v = DEPTH;
+        size_v = SIZE;
+        num_segs = 3;
+        max_frame = 4096;
+        cycle_buf[0] = SIZE;
+        cycle_buf[1] = SIZE / 2;
+        freq_div_buf[0] = 1;
+        freq_div_buf[1] = 2;
+        gpio_in[0] = 1'b0;
+        gpio_in[1] = 1'b0;
+        gpio_in[2] = 1'b0;
+        gpio_in[3] = 1'b0;
+        din_valid = 1'b0;
+        intensity_in = 8'd0;
+        phase_in = 8'd0;
+
+        mod_settings.UPDATE = 1'b0;
+        mod_settings.REQ_RD_BANK = 1'b0;
+        mod_settings.TRANSITION_MODE = params::TRANSITION_MODE::SYNC_IDX;
+        mod_settings.TRANSITION_VALUE = '0;
+        mod_settings.CYCLE[0] = '0;
+        mod_settings.FREQ_DIV[0] = '1;
+        mod_settings.CYCLE[1] = '0;
+        mod_settings.FREQ_DIV[1] = '1;
+        mod_settings.REP[0] = '0;
+        mod_settings.REP[1] = '0;
+
+        for i in 0..size_v {
+            mod_mem[0][i] = 8'd0;
+            mod_mem[1][i] = 8'd0;
+        }
+
+        clk.next(10);
+
+        for i in 0..size_v {
+            pc_mem[i] = rnd.get_range(0, 255) as 8;
+        }
+
+        for i in 0..size_v {
+            mod_mem[0][i] = i as 8;
+        }
+
+        j = 0;
+        for seg in 0..num_segs {
+            if seg == 1 {
+                for i in 0..size_v {
+                    mod_mem[0][i] = rnd.get_range(0, 255) as 8;
+                    mod_mem[1][i] = rnd.get_range(0, 255) as 8;
+                }
+            }
+
+            req_bank = if seg == 1 ? 1 : 0;
+            clk.next(1);
+            mod_settings.UPDATE = 1'b1;
+            mod_settings.REQ_RD_BANK = req_bank as 1;
+            if req_bank == 0 {
+                mod_settings.CYCLE[0] = (cycle_buf[0] - 1) as 16;
+                mod_settings.FREQ_DIV[0] = freq_div_buf[0] as 16;
+                mod_settings.REP[0] = if seg == 0 ? 16'hFFFF : 16'd1;
+            } else {
+                mod_settings.CYCLE[1] = (cycle_buf[1] - 1) as 16;
+                mod_settings.FREQ_DIV[1] = freq_div_buf[1] as 16;
+                mod_settings.REP[1] = 16'd0;
+            }
+            clk.next(1);
+            mod_settings.UPDATE = 1'b0;
+
+            num_frames = cycle_buf[req_bank] + 5;
+            for _f in 0..num_frames {
+                for i in 0..depth_v {
+                    if seg == 0 {
+                        intensity_buf[i] = j as 8;
+                        j = j + 1;
+                    } else {
+                        intensity_buf[i] = rnd.get_range(0, 255) as 8;
+                    }
+                    phase_buf[i] = rnd.get_range(0, 255) as 8;
+                }
+
+                st = 0;
+                fed = 0;
+                checked = 0;
+                started = 0;
+                for _c in 0..max_frame {
+                    if st == 0 && sys_time[8:0] == 9'd0 {
+                        st = 1;
+                    }
+                    if st == 2 {
+                        if fed <: depth_v {
+                            din_valid = 1'b1;
+                            intensity_in = intensity_buf[fed];
+                            phase_in = phase_buf[fed];
+                            fed = fed + 1;
+                        } else {
+                            din_valid = 1'b0;
+                            st = 3;
+                        }
+                    }
+                    clk.next(1);
+                    if st == 1 {
+                        st = 2;
+                    }
+                    if started == 0 && dout_valid {
+                        started = 1;
+                    }
+                    if started == 1 && checked <: depth_v {
+                        if stop_debug == 1'b0 {
+                            mod_value = mod_mem[bank_debug][(idx_debug + cycle_buf[bank_debug])
+                                % cycle_buf[bank_debug]];
+                        } else {
+                            mod_value = mod_mem[bank_debug][cycle_buf[bank_debug] - 1];
+                        }
+                        expect_i = intensity_buf[checked] * mod_value / 255;
+                        expect_p = phase_buf[checked] + pc_mem[checked];
+                        $assert(intensity_out == expect_i as 8);
+                        $assert(phase_out == expect_p);
+                        checked = checked + 1;
+                    }
+                    if st == 3 && checked == depth_v {
+                        break;
+                    }
+                }
+                $assert(checked == depth_v);
+                clk.next(1);
+            }
+        }
+
+        $finish();
+    }
+}

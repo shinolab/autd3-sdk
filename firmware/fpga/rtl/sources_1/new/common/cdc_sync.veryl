@@ -1,0 +1,26 @@
+module cdc_sync #(
+    param WIDTH: i32 = 1,
+) (
+    CLK: input clock,
+    D: input logic<WIDTH>,
+    Q: output logic<WIDTH>,
+) {
+    #[sv("ASYNC_REG = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var meta: logic<WIDTH>;
+    #[sv("ASYNC_REG = \"TRUE\"")]
+    #[allow(initial_assign)]
+    var sync: logic<WIDTH>;
+
+    initial {
+        meta = '0;
+        sync = '0;
+    }
+
+    assign Q = sync;
+
+    always_ff (CLK) {
+        meta = D;
+        sync = meta;
+    }
+}

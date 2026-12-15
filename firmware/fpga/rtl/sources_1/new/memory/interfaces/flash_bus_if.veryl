@@ -1,0 +1,41 @@
+interface flash_bus_if {
+    var CMD_VALID: logic;
+    var CMD_ACCEPT: logic;
+    var CMD_OP: logic<8>;
+    var CMD_ADDR: logic<24>;
+    var CMD_LEN: logic<24>;
+    var BUF_IDX: logic<10>;
+    var BUF_BYTE: logic<8>;
+    var DONE: logic;
+    var ERR: logic<8>;
+    var RESULT: logic<32>;
+    var USR_ACCESS: logic<32>;
+
+    modport host_port {
+        CMD_VALID: output,
+        CMD_ACCEPT: input,
+        CMD_OP: output,
+        CMD_ADDR: output,
+        CMD_LEN: output,
+        BUF_IDX: input,
+        BUF_BYTE: output,
+        DONE: input,
+        ERR: input,
+        RESULT: input,
+        USR_ACCESS: input,
+    }
+
+    modport core_port {
+        CMD_VALID: input,
+        CMD_ACCEPT: output,
+        CMD_OP: input,
+        CMD_ADDR: input,
+        CMD_LEN: input,
+        BUF_IDX: output,
+        BUF_BYTE: input,
+        DONE: output,
+        ERR: output,
+        RESULT: output,
+        USR_ACCESS: output,
+    }
+}
