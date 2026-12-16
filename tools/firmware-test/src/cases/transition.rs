@@ -56,12 +56,13 @@ pub(crate) async fn run(ctx: &Ctx<'_>) -> Result<()> {
     )
     .await;
 
+    let at = ctx.client.device_time_now()? + std::time::Duration::from_secs(2);
     ctx.send(ActivatePatternBank {
         bank: PatternBank::B0,
-        transition_mode: TransitionMode::Immediate,
+        transition_mode: TransitionMode::SysTime { time: at },
     })
     .await?;
-    wait_enter("The 0.5 Hz STM is applied again").await;
+    wait_enter("~2 s later the 0.5 Hz STM restarts from the right edge and keeps running").await;
 
     write_foci_bank(
         ctx,

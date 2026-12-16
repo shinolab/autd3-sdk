@@ -47,6 +47,7 @@ module swapchain (
     logic [2-1:0] gpio_pin;
     logic target_bank;
     logic transition_fires;
+    logic req_idx_tick;
     logic cycle_end;
 
     logic tic_mode;
@@ -69,7 +70,8 @@ module swapchain (
     always_comb EXT_ACTIVE = ext_mode & (state == state_t_INFINITE_LOOP);
     always_comb target_bank = ((state == state_t_WAIT_START) ? ( req_bank ) : ( bank ));
     always_comb cycle_end = idx_changed[bank]
-        && (((tic_mode) ? ( (tic_idx[bank] == CYCLE[bank]) ) : ( (SYNC_IDX[bank] == '0) )));
+        && (((tic_mode) ? ( (tic_idx[bank] >= CYCLE[bank]) ) : ( (SYNC_IDX[bank] == '0) )));
+    always_comb req_idx_tick = idx_changed[req_bank] || (CYCLE[req_bank] == '0);
 
     `ifdef AUTD3_NATIVE_SIM
     sub57_57_model addsub_diff_time (
@@ -89,9 +91,9 @@ module swapchain (
 
     always_comb begin
         case (transition_mode)
-            params::TRANSITION_MODE_SYNC_IDX: transition_fires = idx_changed[req_bank] && (SYNC_IDX[req_bank] == '0);
+            params::TRANSITION_MODE_SYNC_IDX: transition_fires = req_idx_tick && (SYNC_IDX[req_bank] == '0);
             params::TRANSITION_MODE_SYS_TIME: transition_fires = (addsub_latency == Latency) && (time_diff >= 58'sd0);
-            params::TRANSITION_MODE_GPIO: transition_fires = idx_changed[req_bank] && GPIO_IN[gpio_pin];
+            params::TRANSITION_MODE_GPIO: transition_fires = req_idx_tick && GPIO_IN[gpio_pin];
             default: transition_fires = 1'b0;
         endcase
     end
@@ -105,19 +107,18 @@ module swapchain (
     end
 
     always @ (posedge CLK) begin
-        if (playing_finite) begin
-            if (tic_mode && idx_changed[bank]) begin
-                tic_idx[bank] <= ((cycle_end) ? ( '0 ) : ( tic_idx[bank] + 1 ));
-            end
-            if (cycle_end) begin
-                if (loop_cnt == rep) begin
-                    stop <= 1'b1;
-                end else begin
-                    loop_cnt <= loop_cnt + 1;
-                end
+        if (tic_mode && idx_changed[bank]) begin
+            tic_idx[bank] <= ((cycle_end) ? ( '0 ) : ( tic_idx[bank] + 1 ));
+        end
+        if (playing_finite && cycle_end) begin
+            if (loop_cnt == rep) begin
+                stop <= 1'b1;
+            end else begin
+                loop_cnt <= loop_cnt + 1;
             end
         end
-        if (UPDATE_SETTINGS && (REP[REQ_RD_BANK] == params::RepInfinite)) begin
+        if (UPDATE_SETTINGS && (REP[REQ_RD_BANK] == params::RepInfinite)
+            && (((TRANSITION_MODE) inside {params::TRANSITION_MODE_IMMEDIATE, params::TRANSITION_MODE_EXT}))) begin
             stop <= 1'b0;
             bank <= REQ_RD_BANK;
             tic_mode <= 1'b0;
@@ -142,11 +143,16 @@ module swapchain (
                         stop <= 1'b0;
                         loop_cnt <= '0;
                         rep <= req_rep;
-                        playing_finite <= 1'b1;
+                        playing_finite <= req_rep != params::RepInfinite;
+                        ext_mode <= 1'b0;
                         bank <= req_bank;
                         tic_mode <= transition_mode != params::TRANSITION_MODE_SYNC_IDX;
                         tic_idx[req_bank] <= '0;
-                        state <= state_t_FINITE_LOOP;
+                        state <= ((req_rep == params::RepInfinite) ? (
+                            state_t_INFINITE_LOOP
+                        ) : (
+                            state_t_FINITE_LOOP
+                        ));
                     end
                 end
                 state_t_INFINITE_LOOP: begin

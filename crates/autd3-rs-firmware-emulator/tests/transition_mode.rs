@@ -84,9 +84,9 @@ const CASES: [(u16, TransitionModeKind, bool); 10] = [
     (0, TransitionModeKind::SyncIdx, true),
     (0, TransitionModeKind::SysTime, true),
     (0, TransitionModeKind::Gpio, true),
-    (REP_INFINITE, TransitionModeKind::SyncIdx, false),
-    (REP_INFINITE, TransitionModeKind::SysTime, false),
-    (REP_INFINITE, TransitionModeKind::Gpio, false),
+    (REP_INFINITE, TransitionModeKind::SyncIdx, true),
+    (REP_INFINITE, TransitionModeKind::SysTime, true),
+    (REP_INFINITE, TransitionModeKind::Gpio, true),
     (REP_INFINITE, TransitionModeKind::Immediate, true),
     (REP_INFINITE, TransitionModeKind::Ext, true),
 ];
@@ -181,7 +181,7 @@ fn a_strict_violation_is_reported_apart_from_a_transition_violation() {
     assert_eq!(device.fpga().current_mod_bank(), 1);
 
     assert_eq!(
-        activate_modulation_bank(&mut device, ModulationBank::B1, TransitionModeKind::SyncIdx),
+        activate_modulation_bank(&mut device, ModulationBank::B0, TransitionModeKind::Ext),
         DeviceErrorCode::InvalidTransitionMode
     );
     config_modulation(&mut device, ModulationBank::B0, 5, REP_INFINITE);
@@ -196,11 +196,51 @@ fn a_strict_violation_is_reported_apart_from_a_transition_violation() {
 }
 
 #[test]
-fn write_pattern_fused_accepts_only_the_modes_of_an_infinite_loop() {
-    for (mode, valid) in [
-        (TransitionMode::Immediate, true),
-        (TransitionMode::Ext, true),
-        (TransitionMode::SyncIdx, false),
+fn a_bank_waiting_for_its_trigger_keeps_the_playing_bank_under_the_strict_guard() {
+    let strict: Vec<u8> = [SilencerFlags::STRICT_MODE.bits()]
+        .into_iter()
+        .chain(SILENCER_DEFAULT_UPDATE_RATE.to_le_bytes())
+        .chain(SILENCER_DEFAULT_UPDATE_RATE.to_le_bytes())
+        .chain(10u16.to_le_bytes())
+        .chain(10u16.to_le_bytes())
+        .collect();
+    for (mode, expected) in [
+        (
+            TransitionModeKind::SyncIdx,
+            DeviceErrorCode::InvalidSilencerSetting,
+        ),
+        (TransitionModeKind::Immediate, DeviceErrorCode::None),
+    ] {
+        let mut device = Device::new(NUM_TRANSDUCERS);
+        config_modulation(&mut device, ModulationBank::B1, 5, REP_INFINITE);
+        assert_eq!(
+            activate_modulation_bank(
+                &mut device,
+                ModulationBank::B1,
+                TransitionModeKind::Immediate
+            ),
+            DeviceErrorCode::None
+        );
+        config_modulation(&mut device, ModulationBank::B0, 100, REP_INFINITE);
+        assert_eq!(
+            activate_modulation_bank(&mut device, ModulationBank::B0, mode),
+            DeviceErrorCode::None
+        );
+
+        assert_eq!(
+            send(&mut device, Cmd::SetSilencer, &strict),
+            expected,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn write_pattern_fused_accepts_every_mode_of_an_infinite_loop() {
+    for mode in [
+        TransitionMode::Immediate,
+        TransitionMode::Ext,
+        TransitionMode::SyncIdx,
     ] {
         let mut device = Device::new(NUM_TRANSDUCERS);
         let payload: Vec<u8> = WritePatternFusedPayload::new(PatternBank::B1, mode)
@@ -211,13 +251,10 @@ fn write_pattern_fused_accepts_only_the_modes_of_an_infinite_loop() {
             .collect();
 
         let status = send(&mut device, Cmd::WritePatternFused, &payload);
+        device.fpga_mut().update_with_sys_time(0);
 
-        if valid {
-            assert_eq!(status, DeviceErrorCode::None, "{mode:?}");
-            assert_eq!(device.fpga().current_pattern_bank(), 1);
-        } else {
-            assert_eq!(status, DeviceErrorCode::InvalidTransitionMode, "{mode:?}");
-            assert_eq!(device.fpga().current_pattern_bank(), 0);
-        }
+        assert_eq!(status, DeviceErrorCode::None, "{mode:?}");
+        assert_eq!(device.fpga().current_pattern_bank(), 1, "{mode:?}");
+        assert!(pending(&device).is_empty(), "{mode:?}");
     }
 }

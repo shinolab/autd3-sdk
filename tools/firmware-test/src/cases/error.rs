@@ -275,12 +275,12 @@ pub(crate) async fn run(ctx: &Ctx<'_>) -> Result<()> {
     .await;
     expect_firmware_error(
         ctx,
-        "switching onto an infinite bank with SyncIdx",
+        "switching onto a finite bank with Ext",
         Frames::encode(
             ctx.client.geometry(),
             ActivateModulationBank {
-                bank: ModulationBank::B0,
-                transition_mode: TransitionMode::SyncIdx,
+                bank: ModulationBank::B1,
+                transition_mode: TransitionMode::Ext,
             },
         ),
         ERR_INVALID_TRANSITION_MODE,

@@ -194,7 +194,7 @@ ETHSW のタイマはデバイス間で PTP (IEEE 1588, L2, E2E, two-step) に�
 ## バンク遷移
 
 CPU ファームは遷移モードと繰り返し回数の組み合わせも, `SysTime` 遷移の時刻も検査せず, そのまま FPGA へ書く.
-組み合わせは FPGA の Controller が latch 時に検証し, 無限ループ (`REP == 0xFFFF`) に `Immediate` / `Ext` 以外, 有限ループに `SyncIdx` / `SysTime` / `Gpio` 以外を拒否する.
+組み合わせは FPGA の Controller が latch 時に検証し, 有限ループ (`REP != 0xFFFF`) に `SyncIdx` / `SysTime` / `Gpio` 以外を拒否する.
 CPU は拒否を `ERR_INVALID_TRANSITION_MODE` として返す.
-FPGA は, 無限ループのバンクへは即時に切り替え, 有限ループのバンクへは `SyncIdx` / `SysTime` / `Gpio` の条件を待って切り替える.
+FPGA は, `Immediate` / `Ext` では無限ループのバンクへ即時に切り替え, `SyncIdx` / `SysTime` / `Gpio` では有限・無限ループとも条件を待って切り替える.
 `SysTime` の時刻が過ぎていれば即時に切り替える.

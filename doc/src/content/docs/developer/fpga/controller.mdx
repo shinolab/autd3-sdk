@@ -51,7 +51,7 @@ Controller はこれを書いてから `*_SET` ビットをクリアするので
 ## 遷移モードの検証
 
 `MOD_SET` / `PATTERN_SET` では, 要求されたバンク (`REQ_RD_BANK`) の繰り返し回数 `REP` と遷移モード `TRANSITION_MODE` の組み合わせも検証する.
-有効なのは, 無限ループ (`REP == 0xFFFF`) には `IMMEDIATE` / `EXT`, 有限ループには `SYNC_IDX` / `SYS_TIME` / `GPIO` だけで, それ以外 (未知の値を含む) は拒否する.
+有限ループ (`REP != 0xFFFF`) には `SYNC_IDX` / `SYS_TIME` / `GPIO` だけが有効で, `IMMEDIATE` / `EXT` と未知の値を拒否する. 無限ループ (`REP == 0xFFFF`) は未知の値だけを拒否する.
 この検証は Silencer の設定によらず常に行う.
 
 拒否した場合は, `ADDR_SILENCER_SET_RESULT` の該当ビットに加えて bit 15 (`SetResultTransitionInvalidBit`) を立てる.

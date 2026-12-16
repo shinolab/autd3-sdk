@@ -35,10 +35,11 @@ import { excerpt } from "@lib/excerpt";
 | `Gpio(GpioIn)`       | 指定 GPIO 入力ピンがアサートされている間に再生インデックスが変化した時 |
 | `Ext`                | 拡張モード (バンク内の再生が終わると次のバンクに自動で切り替え) |
 
-`Immediate` / `Ext` は無限ループのバンク用.
-有限ループのバンクには `SyncIdx` / `SysTime` / `Gpio` を使う.
+無限ループのバンクにはすべてのモードを使える.
+有限ループのバンクには `SyncIdx` / `SysTime` / `Gpio` が使用可能で, `Immediate` / `Ext` はエラーになる.
 
-切り替え先のバンクのループ設定と合わない遷移モードはデバイスが拒否し, `InvalidTransitionMode` のエラーになる.
+`SyncIdx` / `SysTime` / `Gpio` で切り替えたバンクは再生インデックス 0 から再生する.
+再生中のバンク (切り替え待ちの間は待機中のバンク) と同じバンクを `SyncIdx` / `SysTime` / `Gpio` で指定しても何も起きず, エラーにもならない.
 
 ## Example
 
