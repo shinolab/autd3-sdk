@@ -63,7 +63,7 @@ impl GpioOut {
             GpioOut::PatternBank => (GpioOutType::PatternBank, 0),
             GpioOut::PatternIdx(idx) => (GpioOutType::PatternIdx, idx as u64),
             GpioOut::IsStmMode => (GpioOutType::IsStmMode, 0),
-            GpioOut::SysTimeEq(t) => (GpioOutType::SysTimeEq, t.fpga_ticks() >> 9),
+            GpioOut::SysTimeEq(t) => (GpioOutType::SysTimeEq, t.sys_time() / 1000),
             GpioOut::SyncDiff => (GpioOutType::SyncDiff, 0),
             GpioOut::PwmOut(tr) => (GpioOutType::PwmOut, tr as u64),
             GpioOut::Direct(on) => (GpioOutType::Direct, on as u64),
@@ -104,13 +104,13 @@ mod tests {
 
     #[rstest]
     #[case(0, 0)]
-    #[case(24_999, 0)]
-    #[case(25_000, 1)]
-    #[case(1_000_000_000, 40_000)]
-    fn a_sys_time_is_compared_in_ultrasound_periods(#[case] ns: u64, #[case] periods: u64) {
+    #[case(999, 0)]
+    #[case(25_000, 25)]
+    #[case(1_000_000_000, 1_000_000)]
+    fn a_sys_time_is_carried_in_microseconds(#[case] ns: u64, #[case] us: u64) {
         assert_eq!(
             GpioOut::SysTimeEq(SysTime::from_nanos(ns)).encode(),
-            tagged(GpioOutType::SysTimeEq, periods)
+            tagged(GpioOutType::SysTimeEq, us)
         );
     }
 

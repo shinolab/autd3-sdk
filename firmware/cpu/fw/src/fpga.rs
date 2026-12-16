@@ -4,23 +4,25 @@ use core::time::Duration;
 use autd3_cpu_wire::config::FpgaConfig;
 use autd3_cpu_wire::cpu_params::PWE_DEFAULT_TABLE;
 use autd3_cpu_wire::payload::{SyncPsStats, TDC_CHUNK_SAMPLES, TdcChunk, TdcSource};
-use autd3_cpu_wire::value::SysTime;
+use autd3_cpu_wire::value::{SysTime, UltrasoundFreq};
 use zerocopy::little_endian::{I16, U16};
 
 use crate::fpga_params::{
-    ADDR_CTL_FLAG, ADDR_DEBUG_VALUE0_0, ADDR_MOD_CYCLE0, ADDR_MOD_FREQ_DIV0, ADDR_MOD_MEM_WR_BANK,
-    ADDR_MOD_MEM_WR_PAGE, ADDR_MOD_REP0, ADDR_MOD_REQ_RD_BANK, ADDR_MOD_TRANSITION_MODE,
-    ADDR_MOD_TRANSITION_VALUE_0, ADDR_PATTERN_CYCLE0, ADDR_PATTERN_FREQ_DIV0,
-    ADDR_PATTERN_MEM_WR_BANK, ADDR_PATTERN_MEM_WR_PAGE, ADDR_PATTERN_MODE0, ADDR_PATTERN_REP0,
-    ADDR_PATTERN_REQ_RD_BANK, ADDR_PATTERN_TRANSITION_MODE, ADDR_PATTERN_TRANSITION_VALUE_0,
+    ADDR_CLK_CTL, ADDR_CLK_CYCLE_TICKS, ADDR_CLK_DIVCLK_MULT, ADDR_CLK_MULT_FRAC, ADDR_CLK_OUT0,
+    ADDR_CLK_STATUS, ADDR_CTL_FLAG, ADDR_DEBUG_VALUE0_0, ADDR_FUNCTION_BITS, ADDR_MOD_CYCLE0,
+    ADDR_MOD_FREQ_DIV0, ADDR_MOD_MEM_WR_BANK, ADDR_MOD_MEM_WR_PAGE, ADDR_MOD_REP0,
+    ADDR_MOD_REQ_RD_BANK, ADDR_MOD_TRANSITION_MODE, ADDR_MOD_TRANSITION_VALUE_0,
+    ADDR_PATTERN_CYCLE0, ADDR_PATTERN_FREQ_DIV0, ADDR_PATTERN_MEM_WR_BANK,
+    ADDR_PATTERN_MEM_WR_PAGE, ADDR_PATTERN_MODE0, ADDR_PATTERN_REP0, ADDR_PATTERN_REQ_RD_BANK,
+    ADDR_PATTERN_TRANSITION_MODE, ADDR_PATTERN_TRANSITION_VALUE_0,
     ADDR_SILENCER_COMPLETION_STEPS_INTENSITY, ADDR_SILENCER_COMPLETION_STEPS_PHASE,
     ADDR_SILENCER_FLAG, ADDR_SILENCER_SET_RESULT, ADDR_SILENCER_UPDATE_RATE_INTENSITY,
     ADDR_SILENCER_UPDATE_RATE_PHASE, ADDR_SYNC_PS_CTL, ADDR_SYNC_PS_DIFF_MAX,
     ADDR_SYNC_PS_DIFF_MIN, ADDR_SYNC_PS_DIFF_OUTLIERS, ADDR_SYNC_PS_FINE_EXITS, ADDR_SYNC_PS_KF,
     ADDR_SYNC_PS_KI, ADDR_SYNC_PS_KP, ADDR_SYNC_PS_RATE_MAX, ADDR_SYNC_PS_RATE_MIN,
     ADDR_SYNC_PS_STATS_CTL, ADDR_SYNC_PS_TDC_BUF, ADDR_WATCHDOG_KICK, ADDR_WATCHDOG_RELEASE,
-    ADDR_WATCHDOG_STATE, ADDR_WATCHDOG_TIMEOUT, BramSelect, CtlFlags, NUM_BANKS, NUM_TRANSDUCERS,
-    SET_RESULT_TRANSITION_INVALID_BIT,
+    ADDR_WATCHDOG_STATE, ADDR_WATCHDOG_TIMEOUT, BramSelect, CtlFlags, FunctionBits, NUM_BANKS,
+    NUM_TRANSDUCERS, SET_RESULT_TRANSITION_INVALID_BIT,
 };
 pub use crate::fpga_params::{PWE_TABLE_SIZE, REP_INFINITE};
 use crate::port::Port;
@@ -31,15 +33,28 @@ pub const FPGA_PAGE_WORDS: u32 = 16384;
 
 pub use autd3_cpu_wire::payload::{EmissionType, TransitionModeKind};
 
-#[must_use]
-pub fn transition_register_value(
+pub fn transition_register_value<P: Port>(
+    port: &mut P,
     transition_mode: TransitionModeKind,
     transition_value: u64,
 ) -> u64 {
     if transition_mode == TransitionModeKind::SysTime {
-        SysTime::from_nanos(transition_value).fpga_ticks()
+        SysTime::from_nanos(transition_value).fpga_ticks(cycle_ticks(port))
     } else {
         transition_value
+    }
+}
+
+pub fn dynamic_freq_supported<P: Port>(port: &mut P) -> bool {
+    FunctionBits::from_bits_retain(controller(port).read(ADDR_FUNCTION_BITS) as u8)
+        .contains(FunctionBits::DYNAMIC_FREQ)
+}
+
+pub fn cycle_ticks<P: Port>(port: &mut P) -> u16 {
+    if dynamic_freq_supported(port) {
+        clk(port).cycle_ticks()
+    } else {
+        UltrasoundFreq::DEFAULT.ticks_per_ms()
     }
 }
 
@@ -224,6 +239,55 @@ impl<P: Port> Watchdog<'_, P> {
             fired: raw & 1 != 0,
             count: (raw >> 8) as u8,
         }
+    }
+}
+
+pub struct Clk<'a, P: Port> {
+    bram: Bram<'a, P>,
+}
+
+pub fn clk<P: Port>(port: &mut P) -> Clk<'_, P> {
+    Clk {
+        bram: Bram {
+            port,
+            select: BramSelect::Clk,
+        },
+    }
+}
+
+impl<P: Port> Clk<'_, P> {
+    #[must_use]
+    pub fn cycle_ticks(&mut self) -> u16 {
+        self.bram.read(ADDR_CLK_CYCLE_TICKS)
+    }
+
+    #[must_use]
+    pub fn busy(&mut self) -> bool {
+        self.bram.read(ADDR_CLK_STATUS) & 1 != 0
+    }
+
+    pub fn reconfigure(
+        &mut self,
+        freq: UltrasoundFreq,
+        max_polls: NonZeroU32,
+    ) -> Result<(), Error> {
+        let mmcm = freq.mmcm().ok_or(Error::InvalidPayload)?;
+        self.bram.write(
+            ADDR_CLK_DIVCLK_MULT,
+            (u16::from(mmcm.clkfbout_mult) << 8) | u16::from(mmcm.divclk_divide),
+        );
+        self.bram.write(ADDR_CLK_MULT_FRAC, mmcm.clkfbout_frac);
+        self.bram
+            .write(ADDR_CLK_OUT0, u16::from(mmcm.clkout0_divide));
+        self.bram.write(ADDR_CLK_CYCLE_TICKS, freq.ticks_per_ms());
+        self.bram.port.memory_barrier();
+        self.bram.write(ADDR_CLK_CTL, 1);
+        for _ in 0..max_polls.get() {
+            if !self.busy() {
+                return Ok(());
+            }
+        }
+        Err(Error::FpgaTimeout)
     }
 }
 

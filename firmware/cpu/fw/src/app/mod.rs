@@ -205,6 +205,9 @@ impl Cpu {
             Cmd::SetGpioOut => cmd::gpio_out::handle(port, payload),
             Cmd::ForceFan => cmd::force_fan::handle(port, payload),
             Cmd::SetFpgaConfig => cmd::fpga_config::handle(port, payload),
+            Cmd::SetUltrasoundFreq => {
+                cmd::ultrasound_freq::handle(port, payload, self.fpga_update.is_locked())
+            }
             Cmd::ReleaseFailsafe => {
                 cmd::failsafe::release(port, self, &config).inspect(|()| self.lower_failsafe())
             }

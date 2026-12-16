@@ -16,6 +16,7 @@ mod phase_corr;
 mod pwe;
 mod set_cpu_config;
 mod set_fpga_config;
+mod set_ultrasound_freq;
 mod silencer;
 mod sync_ps;
 mod telemetry;
@@ -42,6 +43,7 @@ pub use phase_corr::PhaseCorrPayload;
 pub use pwe::PwePayload;
 pub use set_cpu_config::{CpuConfigOutOfRange, SetCpuConfigPayload};
 pub use set_fpga_config::SetFpgaConfigPayload;
+pub use set_ultrasound_freq::SetUltrasoundFreqPayload;
 pub use silencer::{
     SILENCER_DEFAULT_COMPLETION_STEPS_INTENSITY, SILENCER_DEFAULT_COMPLETION_STEPS_PHASE,
     SILENCER_DEFAULT_UPDATE_RATE, SilencerPayload,

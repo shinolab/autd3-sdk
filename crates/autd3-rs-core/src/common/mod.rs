@@ -3,7 +3,10 @@ mod length;
 mod velocity;
 
 pub use angle::Angle;
-pub use autd3_cpu_wire::value::{Freq, ULTRASOUND_PERIOD};
+pub use autd3_cpu_wire::value::Freq;
+#[cfg(not(feature = "dynamic-freq"))]
+pub const ULTRASOUND_PERIOD: core::time::Duration =
+    autd3_cpu_wire::value::UltrasoundFreq::DEFAULT.period();
 pub use length::Length;
 pub use velocity::Velocity;
 

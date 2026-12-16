@@ -11,6 +11,9 @@ readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+dynamic-freq = []
+
 [dependencies]
 thiserror.workspace = true
 zerocopy.workspace = true

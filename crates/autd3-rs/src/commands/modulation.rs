@@ -82,7 +82,7 @@ mod tests {
         let data = vec![0x80u8; 20];
         let (config, activate) = config_and_activate_payloads(Modulation::with_bank(
             ModulationBank::B1,
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
             &data,
         ));
 
@@ -94,7 +94,14 @@ mod tests {
     #[test]
     fn modulation_pads_an_odd_tail_to_a_word() {
         let data = [0x11u8, 0x22, 0x33];
-        let frames = build(1, Modulation::new(SamplingConfig::FREQ_4K, &data)).unwrap();
+        let frames = build(
+            1,
+            Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data,
+            ),
+        )
+        .unwrap();
         assert_eq!(&payload(&frames, 0, 0)[5..], &[0x11, 0x22, 0x33, 0x00]);
         assert_eq!(&payload(&frames, 1, 0)[3..7], &3u32.to_le_bytes());
     }
@@ -102,7 +109,14 @@ mod tests {
     #[test]
     fn modulation_fills_the_whole_buffer() {
         let data = vec![0x55; crate::params::MOD_BUFFER_SAMPLES];
-        let frames = build(1, Modulation::new(SamplingConfig::FREQ_4K, &data)).unwrap();
+        let frames = build(
+            1,
+            Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data,
+            ),
+        )
+        .unwrap();
         let cmds = cmds(&frames);
         let (writes, rest) = cmds.split_at(cmds.len() - 2);
         assert!(writes.len() > 1);
@@ -116,7 +130,13 @@ mod tests {
     #[test]
     fn modulation_rejects_empty_data() {
         assert!(matches!(
-            build(1, Modulation::new(SamplingConfig::FREQ_4K, &[])),
+            build(
+                1,
+                Modulation::new(
+                    SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                    &[]
+                )
+            ),
             Err(Error::InvalidPayload(PayloadError::ModulationDataEmpty))
         ));
     }
@@ -124,16 +144,20 @@ mod tests {
     #[test]
     fn modulation_defaults_to_infinite_loop() {
         let data = vec![0x80u8; 4];
-        let (config, _) =
-            config_and_activate_payloads(Modulation::new(SamplingConfig::FREQ_4K, &data));
+        let (config, _) = config_and_activate_payloads(Modulation::new(
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+            &data,
+        ));
         assert_eq!(&config[7..9], &0xFFFFu16.to_le_bytes());
     }
 
     #[test]
     fn modulation_defaults_to_immediate_transition() {
         let data = vec![0x80u8; 4];
-        let (_, activate) =
-            config_and_activate_payloads(Modulation::new(SamplingConfig::FREQ_4K, &data));
+        let (_, activate) = config_and_activate_payloads(Modulation::new(
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+            &data,
+        ));
         assert_eq!(activate[1], 0xFF, "IMMEDIATE");
         assert_eq!(&activate[2..10], &0u64.to_le_bytes());
     }
@@ -147,7 +171,10 @@ mod tests {
             transition_mode: TransitionMode::SysTime {
                 time: SysTime::from_nanos(0xDEAD_BEEF),
             },
-            ..Modulation::new(SamplingConfig::FREQ_4K, &data)
+            ..Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data,
+            )
         });
 
         assert_eq!(activate[1], 0x01, "SYS_TIME");
@@ -156,12 +183,13 @@ mod tests {
 
     #[test]
     fn modulation_finite_loop_encodes_rep() {
-        use core::num::NonZeroU16;
-
         let data = vec![0x80u8; 4];
         let (config, _) = config_and_activate_payloads(Modulation {
-            loop_behavior: LoopBehavior::Finite(NonZeroU16::new(10).unwrap()),
-            ..Modulation::new(SamplingConfig::FREQ_4K, &data)
+            loop_behavior: LoopBehavior::Finite(core::num::NonZeroU16::new(10).unwrap()),
+            ..Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data,
+            )
         });
         assert_eq!(&config[7..9], &9u16.to_le_bytes());
     }

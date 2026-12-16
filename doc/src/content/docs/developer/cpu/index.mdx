@@ -143,6 +143,7 @@ FIFO が満杯の場合, フレームは捨てられ (`fifo_drop` に数える),
 | `0x12` | `ERR_UPDATE_ACTIVATING`        | `Reboot` 受理後のリセット待ちの間に更新の開始を受けた |
 | `0x14` | `ERR_SYNC_MISSED`              | `Synchronize` の書き込みが同期パルスの立ち上がりに間に合わなかった. 送り直せばよい |
 | `0x15` | `ERR_FAILSAFE_CONDITION_ACTIVE` | `ReleaseFailsafe` を受けたが, フェイルセーフの発火条件がまだ成り立っている |
+| `0x17` | `ERR_FPGA_UNSUPPORTED`         | FPGA ファームウェアがコマンドに対応していない (`SetUltrasoundFreq` で既定以外の周波数を受けたが, FPGA が周波数可変に対応していない) |
 
 ## FPGA への書き込み
 
@@ -180,10 +181,10 @@ ETHSW のタイマはデバイス間で PTP (IEEE 1588, L2, E2E, two-step) に�
     - 同期パルスがまだ動いていない場合は `ERR_SYNC_NOT_READY` を返す
 1. デバイス時刻がその立ち上がりの <Math tex="\SI{1}{ms}" /> 前を過ぎるまで待つ (最長 <Math tex="\SI{250}{us}" />).
     - FPGA はフラグを受けたあと最初の立ち上がりで `SYS_TIME` をセットするので, 1 つ手前の立ち上がりより前にフラグを立てると `SYS_TIME` が <Math tex="\SI{1}{ms}" /> 進む
-1. 求めた立ち上がりの時刻を FPGA 内部の `SYS_TIME` の単位 (<Math tex="\SI{20.48}{MHz}" />) へ変換し, `ADDR_SYNC_TIME_*` へ書き込む.
+1. 求めた立ち上がりの時刻を FPGA 内部の `SYS_TIME` の単位 (メインクロック <Math tex="512 f_c" />) へ変換し, `ADDR_SYNC_TIME_*` へ書き込む. <Math tex="k" /> は 1 ms あたりのクロック数で, FPGA の `CLK` 領域の `CYCLE_TICKS` から読む (既定 <Math tex="20480" />).
 
     <MathBlock tex={String.raw`
-    \text{ticks} = \text{time\_ns} \times \frac{\SI{20.48}{MHz}}{\SI{1}{GHz}} = 64 \times \frac{\text{time\_ns}}{3125}
+    \text{ticks} = \left\lfloor \frac{\text{time\_ns} \times k}{10^6} \right\rfloor
     `} />
 
 1. `SYNC_SET` フラグを立て, FPGA の [Synchronizer](/autd3-sdk/developer/fpga/synchronizer/) が `SYS_TIME` をセットするのを待つ.

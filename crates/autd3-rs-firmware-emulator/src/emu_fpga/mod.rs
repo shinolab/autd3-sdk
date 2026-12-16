@@ -35,6 +35,7 @@ const SELECT_FLASH: usize = fw::BramSelect::Flash.as_u8() as usize;
 const SELECT_FLASH_BUF: usize = fw::BramSelect::FlashBuf.as_u8() as usize;
 const SELECT_PWE_TABLE: usize = fw::BramSelect::PweTable.as_u8() as usize;
 const SELECT_SYNC_PS: usize = fw::BramSelect::SyncPs.as_u8() as usize;
+const SELECT_CLK: usize = fw::BramSelect::Clk.as_u8() as usize;
 const SELECT_MOD: usize = fw::BramSelect::Mod.as_u8() as usize;
 const SELECT_EMISSION: usize = fw::BramSelect::Emission.as_u8() as usize;
 
@@ -190,6 +191,7 @@ impl FpgaEmulator {
         controller[reg(fw::ADDR_VERSION_NUM_MAJOR)] = fw::VERSION_NUM_MAJOR as u16;
         controller[reg(fw::ADDR_FUNCTION_BITS)] = u16::from(
             (FunctionBits::EMULATOR
+                | FunctionBits::DYNAMIC_FREQ
                 | FunctionBits::FLASH_OTA
                 | FunctionBits::STRICT_SILENCER_GUARD
                 | FunctionBits::SYNC_PHASE_LOCK)
@@ -324,6 +326,10 @@ impl FpgaEmulator {
                 self.sync_ps[0] = value & 1;
             }
             SELECT_SYNC_PS if (1..=3).contains(&(a & 0xFF)) => self.sync_ps[a & 0xFF] = value,
+            SELECT_CLK if a & 0xFF == reg(fw::ADDR_CLK_CYCLE_TICKS) => {
+                self.mod_swapchain.ticks_per_ms = value;
+                self.pattern_swapchain.ticks_per_ms = value;
+            }
             SELECT_FLASH => {
                 self.flash.write_reg(a & 0xFF, value);
                 if self.flash.take_reboot_request() {
@@ -348,6 +354,10 @@ impl FpgaEmulator {
             self.flash.read_reg(a & 0xFF)
         } else if select == SELECT_SYNC_PS && a & 0xFF < 4 {
             self.sync_ps[a & 0xFF]
+        } else if select == SELECT_CLK && a & 0xFF == reg(fw::ADDR_CLK_CYCLE_TICKS) {
+            self.ticks_per_ms()
+        } else if select == SELECT_CLK && a & 0xFF == reg(fw::ADDR_CLK_STATUS) {
+            0b10
         } else {
             0
         }
@@ -528,6 +538,11 @@ impl FpgaEmulator {
     #[must_use]
     pub fn sys_time(&self) -> u64 {
         self.sys_time_ns
+    }
+
+    #[must_use]
+    pub fn ticks_per_ms(&self) -> u16 {
+        self.pattern_swapchain.ticks_per_ms
     }
 
     #[must_use]

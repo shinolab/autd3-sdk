@@ -265,7 +265,7 @@ mod tests {
 
     const CONFIG: ConfigPattern = ConfigPattern {
         bank: PatternBank::B0,
-        config: SamplingConfig::FREQ_40K,
+        config: SamplingConfig::new(core::num::NonZeroU16::MIN),
         size: 2,
         loop_behavior: LoopBehavior::Infinite,
     };
@@ -476,7 +476,7 @@ mod tests {
 
         assert_eq!(
             p.values[0].get() & 0x00FF_FFFF_FFFF_FFFF,
-            ((DEVICE_TIME.sys_time() / 3125) << 6) >> 9
+            DEVICE_TIME.sys_time() / 1000
         );
     }
 
@@ -487,7 +487,7 @@ mod tests {
             1,
             Modulation {
                 bank: ModulationBank::B0,
-                config: SamplingConfig::FREQ_4K,
+                config: SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 data: &data,
                 loop_behavior: LoopBehavior::Finite(std::num::NonZeroU16::new(1).unwrap()),
                 transition_mode: TransitionMode::SysTime { time: DEVICE_TIME },

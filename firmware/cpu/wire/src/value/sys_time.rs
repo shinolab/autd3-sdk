@@ -17,8 +17,9 @@ impl SysTime {
     }
 
     #[must_use]
-    pub const fn fpga_ticks(self) -> u64 {
-        self.0 / 3125 * 64
+    pub const fn fpga_ticks(self, ticks_per_ms: u16) -> u64 {
+        let k = ticks_per_ms as u64;
+        self.0 / 1_000_000 * k + self.0 % 1_000_000 * k / 1_000_000
     }
 }
 
@@ -73,6 +74,22 @@ mod tests {
         assert_eq!(SysTime::from_nanos(12_345).sys_time(), 12_345);
         assert_eq!(SysTime::ZERO.sys_time(), 0);
         assert_eq!(SysTime::default(), SysTime::ZERO);
+    }
+
+    #[test]
+    fn fpga_ticks_floor_the_exact_tick_count_without_overflow() {
+        assert_eq!(SysTime::from_nanos(1_000_000).fpga_ticks(20480), 20480);
+        assert_eq!(SysTime::from_nanos(3125).fpga_ticks(20480), 64);
+        assert_eq!(SysTime::from_nanos(3124).fpga_ticks(20480), 63);
+        assert_eq!(SysTime::from_nanos(25_000).fpga_ticks(20480), 512);
+        assert_eq!(SysTime::from_nanos(1_000_000).fpga_ticks(20278), 20278);
+        assert_eq!(SysTime::from_nanos(25_249).fpga_ticks(20278), 511);
+        assert_eq!(SysTime::from_nanos(25_250).fpga_ticks(20278), 512);
+        let ns = 1_765_000_000_123_456_789u64;
+        assert_eq!(
+            u128::from(SysTime::from_nanos(ns).fpga_ticks(20992)),
+            u128::from(ns) * 20992 / 1_000_000
+        );
     }
 
     #[test]

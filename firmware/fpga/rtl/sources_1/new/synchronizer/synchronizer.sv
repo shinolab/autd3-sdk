@@ -1,6 +1,7 @@
 module synchronizer (
     input var logic CLK,
     input var settings::sync_settings_t SYNC_SETTINGS,
+    input var logic [15-1:0] CYCLE_TICKS,
     input var logic SYNC_IN,
     output var logic [57-1:0] SYS_TIME,
     output var logic SYNC,
@@ -12,9 +13,7 @@ module synchronizer (
     output var logic PS_EDGE,
     output var logic signed [14-1:0] PS_EDGE_DIFF
 );
-    localparam int CycleTicks = params::SyncCycleTicks;
-    localparam int HalfCycleTicks = CycleTicks / 2;
-    localparam int PhaseWidth = $clog2(CycleTicks + 2);
+    localparam int PhaseWidth = 15;
 
     localparam int AdjustCntBase = 3125;
     localparam int AdjustCntRange = 4096;
@@ -103,9 +102,12 @@ module synchronizer (
     always_comb PS_EDGE = ps_edge;
     always_comb PS_EDGE_DIFF = ps_edge_diff;
 
+    logic [PhaseWidth-1:0] half_cycle;
+    always_comb half_cycle = {1'b0, CYCLE_TICKS[14:1]};
+
     logic signed [(PhaseWidth + 1)-1:0] edge_diff;
-    always_comb edge_diff = ((phase >= PhaseWidth'(HalfCycleTicks)) ? (
-        $signed({1'b0, (PhaseWidth'(CycleTicks)) - phase})
+    always_comb edge_diff = ((phase >= half_cycle) ? (
+        $signed({1'b0, CYCLE_TICKS - phase})
     ) : (
         -$signed({1'b0, phase})
     ));
@@ -135,8 +137,8 @@ module synchronizer (
     end
 
     logic [PhaseWidth-1:0] phase_next;
-    always_comb phase_next = ((phase + (PhaseWidth'(time_step)) >= PhaseWidth'(CycleTicks)) ? (
-        phase + (PhaseWidth'(time_step)) - (PhaseWidth'(CycleTicks))
+    always_comb phase_next = ((phase + (PhaseWidth'(time_step)) >= CYCLE_TICKS) ? (
+        phase + (PhaseWidth'(time_step)) - CYCLE_TICKS
     ) : (
         phase + (PhaseWidth'(time_step))
     ));

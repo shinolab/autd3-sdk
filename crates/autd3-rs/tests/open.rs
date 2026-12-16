@@ -2,6 +2,8 @@ mod common;
 
 use autd3_rs::commands::Nop;
 use autd3_rs::udp::{TransportOption, UdpError};
+#[cfg(feature = "dynamic-freq")]
+use autd3_rs::value::UltrasoundFreq;
 use autd3_rs::{Controller, Error, FirmwareVersion, MAX_DEVICES};
 
 use common::{emulator, geometry, open_with, option, udp_error};
@@ -66,4 +68,39 @@ async fn the_devices_can_be_opened_again_after_a_drop() {
         client.send(Nop).await.unwrap();
         assert_eq!(client.read_firmware_version().await.unwrap().len(), 3);
     }
+}
+
+#[cfg(feature = "dynamic-freq")]
+#[tokio::test]
+#[ignore = "depends on real time"]
+async fn opening_sets_every_device_to_the_requested_ultrasound_frequency() {
+    let emulator = emulator(2);
+    let ultrasound_freq = UltrasoundFreq::from_ticks_per_ms(20278).unwrap();
+    let client = open_with(
+        &emulator,
+        &TransportOption {
+            ultrasound_freq,
+            ..option(&emulator)
+        },
+    )
+    .await;
+    assert_eq!(client.ultrasound_freq(), ultrasound_freq);
+    assert_eq!(
+        emulator.with_devices(|devices| devices
+            .iter()
+            .map(|d| d.fpga().ticks_per_ms())
+            .collect::<Vec<_>>()),
+        [20278, 20278]
+    );
+    drop(client);
+
+    let client = open_with(&emulator, &option(&emulator)).await;
+    assert_eq!(client.ultrasound_freq(), UltrasoundFreq::DEFAULT);
+    assert_eq!(
+        emulator.with_devices(|devices| devices
+            .iter()
+            .map(|d| d.fpga().ticks_per_ms())
+            .collect::<Vec<_>>()),
+        [20480, 20480]
+    );
 }

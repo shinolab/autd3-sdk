@@ -30,7 +30,7 @@ module controller (
     var function_bits: logic<8>;
     always_comb {
         function_bits = 8'd0;
-        function_bits[params::FuncDynamicFreqBit] = 1'b0;
+        function_bits[params::FuncDynamicFreqBit] = 1'b1;
         function_bits[params::FuncFlashOtaBit] = 1'b1;
         function_bits[params::FuncStrictSilencerGuardBit] = 1'b1;
         function_bits[params::FuncCpuWatchdogBit] = 1'b1;
@@ -975,6 +975,11 @@ module test_controller {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -2302,6 +2307,11 @@ module test_cpu_readback {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -2367,6 +2377,7 @@ module test_cpu_readback {
         pattern_ext_active = 1'b0;
         mod_ext_active = 1'b0;
         function_bits = 8'd0;
+        function_bits[params::FuncDynamicFreqBit] = 1'b1;
         function_bits[params::FuncFlashOtaBit] = 1'b1;
         function_bits[params::FuncStrictSilencerGuardBit] = 1'b1;
         function_bits[params::FuncCpuWatchdogBit] = 1'b1;

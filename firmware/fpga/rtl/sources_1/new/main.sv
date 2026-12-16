@@ -87,6 +87,11 @@ module main #(
     logic sync_tdc_clk;
     settings::sync_tdc_ctl_t sync_tdc_ctl;
     settings::sync_tdc_status_t sync_tdc_status;
+    settings::clk_axi_req_t clk_axi_req;
+    settings::clk_axi_resp_t clk_axi_resp;
+    logic clk_gate;
+    logic [15-1:0] cycle_ticks;
+    logic axi_resetn;
 
     always_comb sync_ps_status.EDGE = ps_edge;
     always_comb sync_ps_status.FINE = ps_fine;
@@ -116,7 +121,32 @@ module main #(
     logic psincdec;
     logic psdone;
 
+    cdc_sync axi_reset_cdc (
+        .CLK (MEM_BUS.BUS_CLK),
+        .D (~RESET),
+        .Q (axi_resetn)
+    );
+
     clk_wiz clk_wiz (
+        .s_axi_aclk (MEM_BUS.BUS_CLK),
+        .s_axi_aresetn (axi_resetn),
+        .s_axi_awaddr (clk_axi_req.AWADDR),
+        .s_axi_awvalid (clk_axi_req.AWVALID),
+        .s_axi_awready (clk_axi_resp.AWREADY),
+        .s_axi_wdata (clk_axi_req.WDATA),
+        .s_axi_wstrb (4'hF),
+        .s_axi_wvalid (clk_axi_req.WVALID),
+        .s_axi_wready (clk_axi_resp.WREADY),
+        .s_axi_bresp (),
+        .s_axi_bvalid (clk_axi_resp.BVALID),
+        .s_axi_bready (clk_axi_req.BREADY),
+        .s_axi_araddr ('0),
+        .s_axi_arvalid (1'b0),
+        .s_axi_arready (),
+        .s_axi_rdata (),
+        .s_axi_rresp (),
+        .s_axi_rvalid (),
+        .s_axi_rready (1'b0),
         .clk_in1 (MRCC_25P6M),
         .clk_out1 (clk),
         .clk_out2 (psclk),
@@ -124,7 +154,6 @@ module main #(
         .psen (psen),
         .psincdec (psincdec),
         .psdone (psdone),
-        .reset (RESET),
         .locked (locked)
     );
 
@@ -151,20 +180,25 @@ module main #(
         .SYNC_PS_STATUS (sync_ps_status),
         .SYNC_TDC_CLK (sync_tdc_clk),
         .SYNC_TDC_CTL (sync_tdc_ctl),
-        .SYNC_TDC_STATUS (sync_tdc_status)
+        .SYNC_TDC_STATUS (sync_tdc_status),
+        .CLK_LOCKED (locked),
+        .CLK_AXI_REQ (clk_axi_req),
+        .CLK_AXI_RESP (clk_axi_resp),
+        .CLK_GATE (clk_gate),
+        .CYCLE_TICKS (cycle_ticks)
     );
 
     sync_tdc sync_tdc_0 (
         .CLK (clk),
         .BUS_CLK (MEM_BUS.BUS_CLK),
-        .RESET (~locked_sync),
+        .RESET (~(locked_sync & locked)),
         .SYNC_IN (SYNC_IN),
         .CTL (sync_tdc_ctl),
         .TDC_CLK (sync_tdc_clk),
         .STATUS (sync_tdc_status)
     );
 
-    always_comb output_gate = failsafe | cpu_watchdog_fired;
+    always_comb output_gate = failsafe | cpu_watchdog_fired | clk_gate;
 
     always_comb ICAP_CLK = clk;
 
@@ -210,6 +244,7 @@ module main #(
     synchronizer synchronizer_0 (
         .CLK (clk),
         .SYNC_SETTINGS (sync_settings),
+        .CYCLE_TICKS (cycle_ticks),
         .SYNC_IN (SYNC_IN),
         .SYS_TIME (sys_time),
         .SYNC (sync),

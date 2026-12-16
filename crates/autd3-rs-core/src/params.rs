@@ -1,4 +1,7 @@
-pub use autd3_cpu_wire::fpga_params::{FPGA_CLK_FREQ_HZ, ULTRASOUND_FREQ_HZ};
+#[cfg(not(feature = "dynamic-freq"))]
+pub const ULTRASOUND_FREQ_HZ: u32 = 40000;
+#[cfg(not(feature = "dynamic-freq"))]
+pub const FPGA_CLK_FREQ_HZ: u32 = 20_480_000;
 
 pub const MOD_BUFFER_SAMPLES: usize = autd3_cpu_wire::fpga_params::MOD_BUFFER_SAMPLES;
 

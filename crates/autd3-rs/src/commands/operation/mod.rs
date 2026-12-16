@@ -187,7 +187,7 @@ mod tests {
         assert!(Box::new(crate::test_utils::Marker(0)).waits_for_previous());
         let config = ConfigModulation {
             bank: crate::value::ModulationBank::B0,
-            config: crate::value::SamplingConfig::FREQ_40K,
+            config: crate::value::SamplingConfig::new(core::num::NonZeroU16::MIN),
             size: 2,
             loop_behavior: crate::value::LoopBehavior::Infinite,
         };

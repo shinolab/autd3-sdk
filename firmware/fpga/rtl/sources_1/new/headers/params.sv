@@ -9,7 +9,6 @@ package params;
     localparam int EmissionRdAddrWidth = $clog2(EmissionMaxIndices * 64);
     localparam int NumFociMax = 8;
 
-    localparam int UltrasoundFreqHz = 40000;
     localparam bit [16-1:0] RepInfinite = 16'hFFFF;
     localparam int SyncCycleTicks = 20480;
 
@@ -67,6 +66,7 @@ package params;
         BRAM_SELECT_PWE_TABLE = $bits(logic [8-1:0])'(8'h06),
         BRAM_SELECT_WATCHDOG = $bits(logic [8-1:0])'(8'h07),
         BRAM_SELECT_SYNC_PS = $bits(logic [8-1:0])'(8'h08),
+        BRAM_SELECT_CLK = $bits(logic [8-1:0])'(8'h09),
         BRAM_SELECT_MOD = $bits(logic [8-1:0])'(8'h40),
         BRAM_SELECT_EMISSION = $bits(logic [8-1:0])'(8'hC0)
     } BRAM_SELECT;
@@ -105,6 +105,15 @@ package params;
         ADDR_SYNC_PS_FINE_EXITS = $bits(logic [8-1:0])'(8'h0A),
         ADDR_SYNC_PS_TDC_BUF = $bits(logic [8-1:0])'(8'h80)
     } ADDR_SYNC_PS;
+
+    typedef enum logic [8-1:0] {
+        ADDR_CLK_CTL = $bits(logic [8-1:0])'(8'h00),
+        ADDR_CLK_STATUS = $bits(logic [8-1:0])'(8'h01),
+        ADDR_CLK_DIVCLK_MULT = $bits(logic [8-1:0])'(8'h02),
+        ADDR_CLK_MULT_FRAC = $bits(logic [8-1:0])'(8'h03),
+        ADDR_CLK_OUT0 = $bits(logic [8-1:0])'(8'h04),
+        ADDR_CLK_CYCLE_TICKS = $bits(logic [8-1:0])'(8'h05)
+    } ADDR_CLK;
 
     typedef enum logic [8-1:0] {
         FLASH_OP_CRC32 = $bits(logic [8-1:0])'(8'h02),

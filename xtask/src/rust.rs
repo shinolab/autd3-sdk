@@ -109,6 +109,14 @@ pub(crate) enum RustCmd {
     Clean(CleanArgs),
 }
 
+const DYNAMIC_FREQ_PACKAGES: [&str; 5] = [
+    "autd3-cpu-wire",
+    "autd3-rs-core",
+    "autd3-rs",
+    "autd3-rs-modulation",
+    "autd3-rs-pattern",
+];
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn run_rust(root: &Path, cmd: &RustCmd) -> Result<()> {
     match cmd {
@@ -125,6 +133,28 @@ pub(crate) fn run_rust(root: &Path, cmd: &RustCmd) -> Result<()> {
                 args.extend(["--package", package.as_str()]);
             }
             args.push("--tests");
+            if *include_ignored {
+                args.extend(["--", "--include-ignored"]);
+            }
+            run("cargo", args, root)?;
+            let selected: Vec<&str> = DYNAMIC_FREQ_PACKAGES
+                .iter()
+                .copied()
+                .filter(|name| package.is_empty() || package.iter().any(|p| p == name))
+                .collect();
+            if selected.is_empty() {
+                return Ok(());
+            }
+            let features = selected
+                .iter()
+                .map(|name| format!("{name}/dynamic-freq"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut args = vec!["test"];
+            for name in &selected {
+                args.extend(["--package", name]);
+            }
+            args.extend(["--features", features.as_str(), "--tests"]);
             if *include_ignored {
                 args.extend(["--", "--include-ignored"]);
             }
@@ -148,6 +178,23 @@ pub(crate) fn run_rust(root: &Path, cmd: &RustCmd) -> Result<()> {
         }
         RustCmd::Lint => {
             cargo_clippy(root, &["--workspace", "--all-targets"])?;
+            let features = DYNAMIC_FREQ_PACKAGES
+                .iter()
+                .map(|name| format!("{name}/dynamic-freq"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut args: Vec<&str> = DYNAMIC_FREQ_PACKAGES
+                .iter()
+                .flat_map(|name| ["-p", name])
+                .collect();
+            args.extend([
+                "-p",
+                "autd3-rs-firmware-emulator",
+                "--all-targets",
+                "--features",
+                features.as_str(),
+            ]);
+            cargo_clippy(root, &args)?;
             cargo_clippy(
                 root,
                 &[

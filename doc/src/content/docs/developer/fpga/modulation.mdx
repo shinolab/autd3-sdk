@@ -66,10 +66,10 @@ i = \left\lfloor \frac{\text{SYS\_TIME}}{512N} \right\rfloor \,\%\, T
 `} />
 
 として計算される.
-`SYS_TIME` は <Math tex="\SI{20.48}{MHz}" /> でカウントアップされるため, AM データのサンプリング周波数 <Math tex="f" /> は
+`SYS_TIME` は メインクロック <Math tex="512 f_c" /> (<Math tex="f_c" /> は超音波周波数) でカウントアップされるため, AM データのサンプリング周波数 <Math tex="f" /> は
 
 <MathBlock tex={String.raw`
-f = \frac{\SI{40}{kHz}}{N}
+f = \frac{f_c}{N}
 `} />
 
 となり, <Math tex="i" /> はこの周波数で <Math tex="0" /> から <Math tex="T-1" /> まで周期的にカウントアップされる.

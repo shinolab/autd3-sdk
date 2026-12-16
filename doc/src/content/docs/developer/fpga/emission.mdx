@@ -40,7 +40,7 @@ import Mermaid from "@components/Mermaid.astro";
 | ├─ CYCLE[n]         | In     | 16    | 第 n バンクの周期 - 1              |
 | ├─ FREQ_DIV[n]      | In     | 16    | 第 n バンクの周波数分周比          |
 | ├─ REP[n]           | In     | 16    | 第 n バンクの繰り返し回数 - 1      |
-| ├─ SOUND_SPEED[n]   | In     | 16    | 第 n バンクの音速                  |
+| ├─ SOUND_SPEED[n]   | In     | 16    | 第 n バンクの波長 (単位 1/2560 mm) |
 | ├─ NUM_FOCI[n]      | In     | 8     | 第 n バンクの焦点数                |
 | ├─ TRANSITION_MODE  | In     | 8     | 遷移モード                         |
 | └─ TRANSITION_VALUE | In     | 64    | 遷移値                             |
@@ -72,10 +72,10 @@ i = \left\lfloor \frac{\text{SYS\_TIME}}{512N} \right\rfloor \,\%\, T
 `} />
 
 として計算される.
-`SYS_TIME` は <Math tex="\SI{20.48}{MHz}" /> でカウントアップされるため, データのサンプリング周波数 <Math tex="f" /> は
+`SYS_TIME` は メインクロック <Math tex="512 f_c" /> (<Math tex="f_c" /> は超音波周波数) でカウントアップされるため, データのサンプリング周波数 <Math tex="f" /> は
 
 <MathBlock tex={String.raw`
-f = \frac{\SI{40}{kHz}}{N}
+f = \frac{f_c}{N}
 `} />
 
 となり, <Math tex="i" /> はこの周波数で <Math tex="0" /> から <Math tex="T-1" /> まで周期的にカウントアップされる.
@@ -107,8 +107,9 @@ f = \frac{\SI{40}{kHz}}{N}
 また, 位置データは <Math tex="\SI{18}{bit}" /> 符号あり固定小数点数で表現される.
 この単位は <Math tex="\SI{0.025}{mm}" /> である.
 
-このサブモジュールでは, 焦点位置データ <Math tex="\br_\text{f}" /> と, 振動子の位置データ <Math tex="\br_\text{tr}" />, 及び, 音速 (`SOUND_SPEED`, <Math tex="c" />) から, 振動子の位相を計算する.
-ここで, 音速の単位は <Math tex="\SI{1/64}{m/s}" /> である.
+このサブモジュールでは, 焦点位置データ <Math tex="\br_\text{f}" /> と, 振動子の位置データ <Math tex="\br_\text{tr}" />, 及び, 波長 (`SOUND_SPEED`, <Math tex="\Lambda" />) から, 振動子の位相を計算する.
+ここで, 波長の単位は <Math tex="\SI{1/2560}{mm}" /> である (レジスタ名は音速を送っていた頃のまま).
+クライアントは音速と超音波周波数から求めた波長を送るので, FPGA の計算は周波数によらない.
 また, 振動子のローカル座標における位置データはあらかじめ計算しておくことができるため, これを専用の分散 RAM に格納しておく.
 
 :::note
@@ -121,10 +122,10 @@ f = \frac{\SI{40}{kHz}}{N}
 d = \sqrt{\|\br_\text{f} - \br_\text{tr}\|^2} \times \SI{0.025}{mm}
 `} />
 
-また, 音速 <Math tex="c" /> から波長 <Math tex="\lambda" /> を計算すると,
+また, 波長 <Math tex="\lambda" /> は
 
 <MathBlock tex={String.raw`
-\lambda = \frac{c}{f} = \frac{c \times \frac{1}{64}\SI{}{m/s}}{\SI{40}{kHz}} = \frac{c}{2^{6}} \times \SI{0.025}{mm}
+\lambda = \Lambda \times \SI{1/2560}{mm} = \frac{\Lambda}{2^{6}} \times \SI{0.025}{mm}
 `} />
 
 となる.
@@ -133,7 +134,7 @@ d = \sqrt{\|\br_\text{f} - \br_\text{tr}\|^2} \times \SI{0.025}{mm}
 <MathBlock tex={String.raw`
 \begin{aligned}
 p & = \left(256\times\frac{d}{\lambda}\right) \,\%\,256 \\
-  & = \frac{\sqrt{\|\br_\text{f} - \br_\text{tr}\|^2} \times 2^{14}}{c} \,\%\,256
+  & = \frac{\sqrt{\|\br_\text{f} - \br_\text{tr}\|^2} \times 2^{14}}{\Lambda} \,\%\,256
 \end{aligned}
 `} />
 
@@ -144,10 +145,10 @@ p & = \left(256\times\frac{d}{\lambda}\right) \,\%\,256 \\
 :::
 
 :::note
-音速の単位が複雑なのは以下の理由による.
+波長の単位が複雑なのは以下の理由による.
 まず, 振動子-焦点間距離の計算において, 各座標の入力値が <Math tex="\SI{18}{bit}" /> 符号あり固定小数点数なので, その値の二乗値のビット幅は <Math tex="\lceil\log_2 (3\times (2^{17})^2)\rceil=\SI{36}{bit}" /> となる.
 したがって, 距離の値のビット幅は <Math tex="\SI{18}{bit}" /> になる.
-音速の単位を上記のようにしておくと, 位相の計算の際, 分母の計算が楽になり, その値を <Math tex="\SI{32}{bit}" /> の範囲に収められる.
+波長の単位を上記のようにしておくと, 位相の計算の際, 分母の計算が楽になり, その値を <Math tex="\SI{32}{bit}" /> の範囲に収められる.
 :::
 
 ### 多焦点

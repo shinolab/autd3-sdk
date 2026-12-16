@@ -45,7 +45,8 @@ bitstream がない場合は合成, 実装を行う.
 ## クロック
 
 FPGA には <Math tex="\SI{25.6}{MHz}" /> の水晶振動子 (`MRCC_25P6M`) が接続されている.
-これを Mixed-Mode Clock Manager で <Math tex="\SI{20.48}{MHz}" /> に変換したものを **メインクロック** として使用する.
+これを Mixed-Mode Clock Manager (MMCM) で超音波周波数 <Math tex="f_c" /> の 512 倍 (既定の 40 kHz で <Math tex="\SI{20.48}{MHz}" />) に変換したものを **メインクロック** として使用する.
+超音波 1 周期は常にメインクロック 512 周期であり, <Math tex="f_c" /> は CPU が MMCM を動的再構成して変える ([Memory](/autd3-sdk/developer/fpga/memory/#クロック) 参照).
 以下, 単に「メインクロック」と書いた場合はこれを指す.
 
 CPU ボードとのバス (`CPU_CKIO`) は <Math tex="\SI{75}{MHz}" /> の別クロックドメインである.

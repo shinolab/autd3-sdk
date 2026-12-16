@@ -90,7 +90,7 @@ mod tests {
     fn a_built_payload_passes_parse(#[case] size: usize) {
         let built = ConfigModPayload::new(
             ModulationBank::B1,
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(NonZeroU16::new(10).unwrap()),
             size,
             LoopBehavior::Finite(NonZeroU16::new(10).unwrap()),
         )
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(
             ConfigModPayload::new(
                 ModulationBank::B0,
-                SamplingConfig::FREQ_40K,
+                SamplingConfig::new(NonZeroU16::MIN),
                 size,
                 LoopBehavior::ONCE
             )

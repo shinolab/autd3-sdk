@@ -11,6 +11,9 @@ readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+dynamic-freq = ["autd3-rs-core/dynamic-freq"]
+
 [dependencies]
 autd3-rs-core = { workspace = true, features = ["std"] }
 num-integer.workspace = true

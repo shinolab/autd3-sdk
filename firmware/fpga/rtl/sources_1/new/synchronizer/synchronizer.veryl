@@ -1,6 +1,7 @@
 module synchronizer (
     CLK: input clock,
     SYNC_SETTINGS: input settings::sync_settings_t,
+    CYCLE_TICKS: input logic<15>,
     SYNC_IN: input logic,
     SYS_TIME: output logic<57>,
     SYNC: output logic,
@@ -12,9 +13,7 @@ module synchronizer (
     PS_EDGE: output logic,
     PS_EDGE_DIFF: output signed logic<14>,
 ) {
-    const CycleTicks: i32 = params::SyncCycleTicks;
-    const HalfCycleTicks: i32 = CycleTicks / 2;
-    const PhaseWidth: i32 = $clog2(CycleTicks + 2);
+    const PhaseWidth: i32 = 15;
 
     const AdjustCntBase: i32 = 3125;
     const AdjustCntRange: i32 = 4096;
@@ -107,12 +106,11 @@ module synchronizer (
     assign PS_EDGE = ps_edge;
     assign PS_EDGE_DIFF = ps_edge_diff;
 
+    var half_cycle: logic<PhaseWidth>;
+    assign half_cycle = {1'b0, CYCLE_TICKS[14:1]};
+
     var edge_diff: signed logic<PhaseWidth + 1>;
-    assign edge_diff = if phase >= HalfCycleTicks as PhaseWidth ?
-        $signed({1'b0, (CycleTicks as PhaseWidth) - phase})
-    :
-        -$signed({1'b0, phase})
-    ;
+    assign edge_diff = if phase >= half_cycle ? $signed({1'b0, CYCLE_TICKS - phase}) : -$signed({1'b0, phase});
 
     var edge_overflow: logic;
     assign edge_overflow = (edge_diff >: DiffMax) || (edge_diff <: -DiffMax);
@@ -139,8 +137,8 @@ module synchronizer (
     }
 
     var phase_next: logic<PhaseWidth>;
-    assign phase_next = if phase + (time_step as PhaseWidth) >= CycleTicks as PhaseWidth ?
-        phase + (time_step as PhaseWidth) - (CycleTicks as PhaseWidth)
+    assign phase_next = if phase + (time_step as PhaseWidth) >= CYCLE_TICKS ?
+        phase + (time_step as PhaseWidth) - CYCLE_TICKS
     :
         phase + (time_step as PhaseWidth)
     ;
@@ -230,6 +228,7 @@ module test_synchronizer {
     inst clk: $tb::clock_gen #( period: 48828 );
     inst clk_p50: $tb::clock_gen #( period: 48826 );
     inst clk_m50: $tb::clock_gen #( period: 48830 );
+    inst clk_k: $tb::clock_gen #( period: 49322 );
     inst tick: $tb::clock_gen #( period: 800000 );
 
     #[allow(initial_assign)]
@@ -251,6 +250,11 @@ module test_synchronizer {
     var diff_p50: signed logic<14>;
     var diff_m50: signed logic<14>;
     var resync_count: logic<8>;
+    var diff_k: signed logic<14>;
+    var resync_count_k: logic<8>;
+    var diff_k_mis: signed logic<14>;
+    var resync_count_k_mis: logic<8>;
+    var mismatched: u32;
     var skip_one_assert_m50: logic;
 
     #[allow(initial_assign)]
@@ -278,6 +282,7 @@ module test_synchronizer {
     inst dut: synchronizer (
         CLK: clk,
         SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
         SYNC_IN: sync_in,
         SYS_TIME: sys_time,
         SYNC: _,
@@ -293,6 +298,7 @@ module test_synchronizer {
     inst dut_p50: synchronizer (
         CLK: clk_p50,
         SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
         SYNC_IN: sync_in,
         SYS_TIME: sys_time_p50,
         SYNC: _,
@@ -308,6 +314,7 @@ module test_synchronizer {
     inst dut_m50: synchronizer (
         CLK: clk_m50,
         SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
         SYNC_IN: sync_in,
         SYS_TIME: sys_time_m50,
         SYNC: _,
@@ -323,6 +330,7 @@ module test_synchronizer {
     inst dut_ref: synchronizer (
         CLK: clk,
         SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
         SYNC_IN: sync_in_ref,
         SYS_TIME: sys_time_ref,
         SYNC: _,
@@ -338,6 +346,7 @@ module test_synchronizer {
     inst dut_p50_ref: synchronizer (
         CLK: clk_p50,
         SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
         SYNC_IN: sync_in_ref,
         SYS_TIME: sys_time_p50_ref,
         SYNC: _,
@@ -353,12 +362,45 @@ module test_synchronizer {
     inst dut_m50_ref: synchronizer (
         CLK: clk_m50,
         SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
         SYNC_IN: sync_in_ref,
         SYS_TIME: sys_time_m50_ref,
         SYNC: _,
         SKIP_ONE_ASSERT: _,
         SYNC_TIME_DIFF: _,
         SYNC_RESYNC_COUNT: _,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_k: synchronizer (
+        CLK: clk_k,
+        SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20275,
+        SYNC_IN: sync_in,
+        SYS_TIME: _,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: diff_k,
+        SYNC_RESYNC_COUNT: resync_count_k,
+        PS_ENABLE: 1'b0,
+        PS_FINE: _,
+        PS_EDGE: _,
+        PS_EDGE_DIFF: _,
+    );
+
+    inst dut_k_mis: synchronizer (
+        CLK: clk_k,
+        SYNC_SETTINGS: sync_settings,
+        CYCLE_TICKS: 15'd20480,
+        SYNC_IN: sync_in,
+        SYS_TIME: _,
+        SYNC: _,
+        SKIP_ONE_ASSERT: _,
+        SYNC_TIME_DIFF: diff_k_mis,
+        SYNC_RESYNC_COUNT: resync_count_k_mis,
         PS_ENABLE: 1'b0,
         PS_FINE: _,
         PS_EDGE: _,
@@ -402,6 +444,8 @@ module test_synchronizer {
         clk.start(3000000);
         clk_p50.start(3000000);
         clk_m50.start(3000000);
+        clk_k.start(3000000);
+        mismatched = 0;
 
         for _c in 0..WaitLimit {
             prev = sync_in;
@@ -437,6 +481,10 @@ module test_synchronizer {
                 $assert(diff <= DiffBound && diff >= -DiffBound);
                 $assert(diff_p50 <= DiffBound && diff_p50 >= -DiffBound);
                 $assert(diff_m50 <= DiffBound && diff_m50 >= -DiffBound);
+                $assert(diff_k <= DiffBound && diff_k >= -DiffBound);
+                if diff_k_mis >: DiffBound || diff_k_mis <: -DiffBound || resync_count_k_mis != 8'd0 {
+                    mismatched = mismatched + 1;
+                }
                 checks = checks + 1;
             }
             if (n >= 47 && n <= 50) || (n >= 60 && n <= 63) {
@@ -460,6 +508,8 @@ module test_synchronizer {
                 $assert(2 * corr_in_burst_window <: corr_total);
                 measuring = 1'b0;
                 $assert(resync_count == 8'd0);
+                $assert(resync_count_k == 8'd0);
+                $assert(mismatched >: 20);
             }
             if n == 40 {
                 sync_in_en = 1'b0;

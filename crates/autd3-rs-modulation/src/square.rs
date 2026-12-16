@@ -1,7 +1,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use autd3_rs_core::common::Freq;
-use autd3_rs_core::value::SamplingConfig;
+use autd3_rs_core::value::{SamplingConfig, UltrasoundFreq};
 
 use crate::error::ModulationError;
 use crate::sampling::samples_and_cycles;
@@ -27,13 +27,26 @@ pub fn square(
     freq: Freq,
     option: &SquareOption,
     config: SamplingConfig,
+    #[cfg(feature = "dynamic-freq")] ultrasound_freq: UltrasoundFreq,
+    dst: &mut Vec<u8>,
+) -> Result<(), ModulationError> {
+    #[cfg(not(feature = "dynamic-freq"))]
+    let ultrasound_freq = UltrasoundFreq::DEFAULT;
+    square_at(freq, option, config, ultrasound_freq, dst)
+}
+
+fn square_at(
+    freq: Freq,
+    option: &SquareOption,
+    config: SamplingConfig,
+    ultrasound_freq: UltrasoundFreq,
     dst: &mut Vec<u8>,
 ) -> Result<(), ModulationError> {
     if !(0.0..=1.0).contains(&option.duty) {
         return Err(ModulationError::DutyOutOfRange { duty: option.duty });
     }
 
-    let (n, rep) = samples_and_cycles(freq, config)?;
+    let (n, rep) = samples_and_cycles(freq, config, ultrasound_freq)?;
 
     dst.clear();
     dst.reserve(n);
@@ -52,17 +65,15 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use core::num::NonZeroU16;
+
+    const F40K: UltrasoundFreq = UltrasoundFreq::DEFAULT;
+    const DIV10: SamplingConfig = SamplingConfig::new(NonZeroU16::new(10).unwrap());
 
     #[test]
     fn square_matches_legacy_vectors() {
         let mut buf = Vec::new();
-        square(
-            200 * Hz,
-            &SquareOption::default(),
-            SamplingConfig::FREQ_4K,
-            &mut buf,
-        )
-        .unwrap();
+        square_at(200 * Hz, &SquareOption::default(), DIV10, F40K, &mut buf).unwrap();
         assert_eq!(
             buf.as_slice(),
             &[
@@ -74,13 +85,7 @@ mod tests {
     #[test]
     fn square_uneven_segments_match_legacy() {
         let mut buf = Vec::new();
-        square(
-            781.25 * Hz,
-            &SquareOption::default(),
-            SamplingConfig::FREQ_4K,
-            &mut buf,
-        )
-        .unwrap();
+        square_at(781.25 * Hz, &SquareOption::default(), DIV10, F40K, &mut buf).unwrap();
         assert_eq!(
             buf.as_slice(),
             &[
@@ -100,7 +105,7 @@ mod tests {
     #[case::low_high_swap(u8::MAX, 150.0 * Hz, SquareOption { low: u8::MAX, ..Default::default() })]
     fn square_flat_output(#[case] expected: u8, #[case] freq: Freq, #[case] option: SquareOption) {
         let mut buf = Vec::new();
-        square(freq, &option, SamplingConfig::FREQ_4K, &mut buf).unwrap();
+        square_at(freq, &option, DIV10, F40K, &mut buf).unwrap();
         assert!(buf.iter().all(|&x| x == expected));
     }
 
@@ -110,13 +115,14 @@ mod tests {
     fn square_duty_out_of_range_errors(#[case] duty: f32) {
         let mut buf = Vec::new();
         assert!(
-            square(
+            square_at(
                 150.0 * Hz,
                 &SquareOption {
                     duty,
                     ..Default::default()
                 },
-                SamplingConfig::FREQ_4K,
+                DIV10,
+                F40K,
                 &mut buf,
             )
             .is_err()
@@ -126,14 +132,6 @@ mod tests {
     #[test]
     fn square_zero_frequency_errors() {
         let mut buf = Vec::new();
-        assert!(
-            square(
-                0 * Hz,
-                &SquareOption::default(),
-                SamplingConfig::FREQ_4K,
-                &mut buf
-            )
-            .is_err()
-        );
+        assert!(square_at(0 * Hz, &SquareOption::default(), DIV10, F40K, &mut buf).is_err());
     }
 }

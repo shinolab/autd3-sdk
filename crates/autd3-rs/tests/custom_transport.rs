@@ -10,6 +10,9 @@ use autd3_cpu_wire::payload::Telemetry;
 use autd3_cpu_wire::udp::{Flags, FrameReply, Header, Kind, PORT, Status, UnitInfo};
 use autd3_rs::commands::Nop;
 use autd3_rs::geometry::{Autd3, Geometry};
+use autd3_rs::protocol::DeviceErrorCode;
+#[cfg(feature = "dynamic-freq")]
+use autd3_rs::value::UltrasoundFreq;
 use autd3_rs::{Controller, Error, Transport, UdpError};
 use zerocopy::little_endian::{I32, U64};
 use zerocopy::{FromBytes, IntoBytes};
@@ -21,6 +24,7 @@ const DEVICE: SocketAddrV6 =
 struct OneDeviceLoopback {
     now_ns: Cell<u64>,
     replies: RefCell<VecDeque<Vec<u8>>>,
+    frame_status: u8,
 }
 
 impl Transport for OneDeviceLoopback {
@@ -59,7 +63,7 @@ impl Transport for OneDeviceLoopback {
             .contains(&header.kind)
         {
             FrameReply {
-                status: 0,
+                status: self.frame_status,
                 flags: Flags::ASSIGNED,
                 unit_id: 0,
                 sys_time: U64::new(0),
@@ -116,16 +120,27 @@ fn run_to_completion<F: Future>(future: F) -> F::Output {
     panic!("the future made no progress without a runtime");
 }
 
+#[cfg(not(feature = "dynamic-freq"))]
+fn open(
+    geometry: &Geometry,
+    transport: OneDeviceLoopback,
+) -> impl Future<Output = Result<Controller<OneDeviceLoopback, 1>, Error>> + '_ {
+    Controller::open_with(geometry, transport, true)
+}
+
+#[cfg(feature = "dynamic-freq")]
+fn open(
+    geometry: &Geometry,
+    transport: OneDeviceLoopback,
+) -> impl Future<Output = Result<Controller<OneDeviceLoopback, 1>, Error>> + '_ {
+    Controller::open_with(geometry, transport, true, UltrasoundFreq::DEFAULT)
+}
+
 #[test]
 fn a_controller_runs_on_a_user_transport_without_a_runtime() {
     let geometry = Geometry::new([Autd3::default()]);
 
-    let controller = run_to_completion(Controller::<_, 1>::open_with(
-        &geometry,
-        OneDeviceLoopback::default(),
-        true,
-    ))
-    .unwrap();
+    let controller = run_to_completion(open(&geometry, OneDeviceLoopback::default())).unwrap();
     run_to_completion(controller.send(Nop)).unwrap();
 
     assert!(controller.device_time_now().is_ok());
@@ -135,11 +150,7 @@ fn a_controller_runs_on_a_user_transport_without_a_runtime() {
 fn opening_more_devices_than_the_capacity_is_rejected() {
     let geometry = Geometry::new([Autd3::default(), Autd3::default()]);
 
-    let opened = run_to_completion(Controller::<_, 1>::open_with(
-        &geometry,
-        OneDeviceLoopback::default(),
-        true,
-    ));
+    let opened = run_to_completion(open(&geometry, OneDeviceLoopback::default()));
 
     assert!(matches!(
         opened,
@@ -147,5 +158,38 @@ fn opening_more_devices_than_the_capacity_is_rejected() {
             num_devices: 2,
             max: 1
         }))
+    ));
+}
+
+fn old_firmware() -> OneDeviceLoopback {
+    OneDeviceLoopback {
+        frame_status: DeviceErrorCode::UnknownCmd.as_u8(),
+        ..OneDeviceLoopback::default()
+    }
+}
+
+#[test]
+fn a_device_without_the_frequency_command_opens_at_the_default_frequency() {
+    let geometry = Geometry::new([Autd3::default()]);
+
+    assert!(run_to_completion(open(&geometry, old_firmware())).is_ok());
+}
+
+#[cfg(feature = "dynamic-freq")]
+#[test]
+fn a_device_without_the_frequency_command_rejects_another_frequency() {
+    let geometry = Geometry::new([Autd3::default()]);
+
+    assert!(matches!(
+        run_to_completion(Controller::<_, 1>::open_with(
+            &geometry,
+            old_firmware(),
+            true,
+            UltrasoundFreq::from_ticks_per_ms(20278).unwrap(),
+        )),
+        Err(Error::DeviceError {
+            device: 0,
+            code: 0x01
+        })
     ));
 }

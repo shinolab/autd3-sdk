@@ -3,7 +3,6 @@ use core::time::Duration;
 
 use autd3_cpu_wire::payload::SilencerPayload;
 
-use crate::common::ULTRASOUND_PERIOD;
 use crate::datagram::Datagram;
 use crate::error::Error;
 use crate::geometry::Device;
@@ -11,6 +10,7 @@ use crate::params::{
     SILENCER_DEFAULT_COMPLETION_STEPS_INTENSITY, SILENCER_DEFAULT_COMPLETION_STEPS_PHASE,
 };
 use crate::protocol::Cmd;
+use crate::value::UltrasoundFreq;
 
 use super::{Operation, encode_header_only};
 
@@ -19,24 +19,35 @@ pub struct FixedCompletionTime {
     pub intensity: Duration,
     pub phase: Duration,
     pub strict_mode: bool,
+    #[cfg(feature = "dynamic-freq")]
+    pub ultrasound_freq: UltrasoundFreq,
 }
 
 impl Default for FixedCompletionTime {
     fn default() -> Self {
+        let ultrasound_freq = UltrasoundFreq::DEFAULT;
         Self {
-            intensity: ULTRASOUND_PERIOD * u32::from(SILENCER_DEFAULT_COMPLETION_STEPS_INTENSITY),
-            phase: ULTRASOUND_PERIOD * u32::from(SILENCER_DEFAULT_COMPLETION_STEPS_PHASE),
+            intensity: ultrasound_freq
+                .periods(u32::from(SILENCER_DEFAULT_COMPLETION_STEPS_INTENSITY)),
+            phase: ultrasound_freq.periods(u32::from(SILENCER_DEFAULT_COMPLETION_STEPS_PHASE)),
             strict_mode: true,
+            #[cfg(feature = "dynamic-freq")]
+            ultrasound_freq,
         }
     }
 }
 
 impl FixedCompletionTime {
     fn payload(&self) -> Result<SilencerPayload, Error> {
+        #[cfg(feature = "dynamic-freq")]
+        let ultrasound_freq = self.ultrasound_freq;
+        #[cfg(not(feature = "dynamic-freq"))]
+        let ultrasound_freq = UltrasoundFreq::DEFAULT;
         Ok(SilencerPayload::fixed_completion_time(
             self.intensity,
             self.phase,
             self.strict_mode,
+            ultrasound_freq,
         )?)
     }
 }
@@ -94,9 +105,11 @@ impl SetSilencer {
     pub const fn disable() -> Self {
         Self {
             config: SilencerConfig::FixedCompletionTime(FixedCompletionTime {
-                intensity: ULTRASOUND_PERIOD,
-                phase: ULTRASOUND_PERIOD,
+                intensity: UltrasoundFreq::DEFAULT.period(),
+                phase: UltrasoundFreq::DEFAULT.period(),
                 strict_mode: false,
+                #[cfg(feature = "dynamic-freq")]
+                ultrasound_freq: UltrasoundFreq::DEFAULT,
             }),
         }
     }
@@ -126,6 +139,8 @@ mod tests {
 
     const ENCODED: (Cmd, usize) = (Cmd::SetSilencer, size_of::<SilencerPayload>());
 
+    const PERIOD: Duration = UltrasoundFreq::DEFAULT.period();
+
     fn nz(v: u16) -> NonZeroU16 {
         NonZeroU16::new(v).unwrap()
     }
@@ -133,9 +148,11 @@ mod tests {
     #[test]
     fn fixed_completion_time_lays_out_fields() {
         let (encoded, payload) = encode(&SetSilencer::new(FixedCompletionTime {
-            intensity: ULTRASOUND_PERIOD * 5,
-            phase: ULTRASOUND_PERIOD * 7,
+            intensity: PERIOD * 5,
+            phase: PERIOD * 7,
             strict_mode: true,
+            #[cfg(feature = "dynamic-freq")]
+            ultrasound_freq: UltrasoundFreq::DEFAULT,
         }))
         .unwrap();
 
@@ -202,9 +219,11 @@ mod tests {
     fn rejects_non_multiple_completion_time() {
         assert!(matches!(
             encode(&SetSilencer::new(FixedCompletionTime {
-                intensity: ULTRASOUND_PERIOD + Duration::from_nanos(1),
-                phase: ULTRASOUND_PERIOD,
+                intensity: PERIOD + Duration::from_nanos(1),
+                phase: PERIOD,
                 strict_mode: true,
+                #[cfg(feature = "dynamic-freq")]
+                ultrasound_freq: UltrasoundFreq::DEFAULT,
             })),
             Err(Error::InvalidPayload(PayloadError::Build(
                 PayloadBuildError::SilencerCompletionTimeNotMultiple(_)
@@ -214,16 +233,42 @@ mod tests {
 
     #[rstest]
     #[case::zero(Duration::ZERO)]
-    #[case::beyond_the_wire_range(ULTRASOUND_PERIOD * 65536)]
+    #[case::beyond_the_wire_range(PERIOD * 65536)]
     fn rejects_out_of_range_completion_time(#[case] intensity: Duration) {
         assert!(matches!(
             encode(&SetSilencer::new(FixedCompletionTime {
                 intensity,
-                phase: ULTRASOUND_PERIOD,
+                phase: PERIOD,
                 strict_mode: true,
+                #[cfg(feature = "dynamic-freq")]
+                ultrasound_freq: UltrasoundFreq::DEFAULT,
             })),
             Err(Error::InvalidPayload(PayloadError::Build(
                 PayloadBuildError::SilencerCompletionTimeOutOfRange(_)
+            )))
+        ));
+    }
+
+    #[cfg(feature = "dynamic-freq")]
+    #[test]
+    fn a_completion_time_is_converted_at_the_given_frequency() {
+        let ultrasound_freq = UltrasoundFreq::from_ticks_per_ms(20278).unwrap();
+        let (_, payload) = encode(&SetSilencer::new(FixedCompletionTime {
+            intensity: ultrasound_freq.periods(10),
+            phase: ultrasound_freq.periods(40),
+            strict_mode: true,
+            ultrasound_freq,
+        }))
+        .unwrap();
+        assert_eq!(&payload[5..7], &10u16.to_le_bytes());
+        assert_eq!(&payload[7..9], &40u16.to_le_bytes());
+        assert!(matches!(
+            encode(&SetSilencer::new(FixedCompletionTime {
+                ultrasound_freq,
+                ..Default::default()
+            })),
+            Err(Error::InvalidPayload(PayloadError::Build(
+                PayloadBuildError::SilencerCompletionTimeNotMultiple(_)
             )))
         ));
     }

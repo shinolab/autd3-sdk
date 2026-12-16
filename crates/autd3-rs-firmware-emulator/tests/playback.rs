@@ -7,7 +7,6 @@ mod modulation;
 use autd3_cpu_wire::ModulationBank;
 use autd3_cpu_wire::fpga_params::REP_INFINITE;
 use autd3_cpu_wire::payload::{GpioInPayload, TransitionModeKind, WriteModPayload};
-use autd3_rs_core::params::ULTRASOUND_FREQ_HZ;
 use autd3_rs_core::protocol::{Cmd, DeviceErrorCode};
 use autd3_rs_firmware_emulator::Device;
 use zerocopy::IntoBytes;
@@ -15,7 +14,7 @@ use zerocopy::IntoBytes;
 use common::{NUM_TRANSDUCERS, frame};
 use modulation::{activate_modulation_bank, config_modulation};
 
-const ULTRASOUND_PERIOD_NS: u64 = 1_000_000_000 / ULTRASOUND_FREQ_HZ as u64;
+const ULTRASOUND_PERIOD_NS: u64 = 25_000;
 const SAMPLES: [u8; 4] = [10, 20, 30, 40];
 
 fn write_modulation(bank: ModulationBank, samples: &[u8]) -> Vec<u8> {
@@ -65,6 +64,41 @@ fn modulation_buffer_and_index_follow_time() {
         assert_eq!(i % 4, device.fpga().current_mod_idx());
         assert_eq!(expected, device.fpga().modulation());
     }
+}
+
+#[test]
+fn modulation_index_follows_the_configured_ultrasound_frequency() {
+    let bank = ModulationBank::B0;
+    let write = write_modulation(bank, &SAMPLES);
+    let config = config_modulation(bank, 1, SAMPLES.len() as u32, REP_INFINITE);
+    let change = activate_modulation_bank(bank, TransitionModeKind::Immediate, 0);
+
+    let mut device = Device::new(NUM_TRANSDUCERS);
+    assert_eq!(
+        device
+            .send(&frame(Cmd::SetUltrasoundFreq, &20278u16.to_le_bytes()))
+            .status,
+        DeviceErrorCode::None
+    );
+    assert_eq!(device.fpga().ticks_per_ms(), 20278);
+    for (cmd, payload) in [
+        (Cmd::WriteModulationBuffer, write.as_slice()),
+        (Cmd::ConfigModulation, config.as_bytes()),
+        (Cmd::ActivateModulationBank, change.as_bytes()),
+    ] {
+        assert_eq!(
+            device.send(&frame(cmd, payload)).status,
+            DeviceErrorCode::None
+        );
+    }
+
+    let period_ns = 512_000_000 / 20278 + 1;
+    for i in 0..6u64 {
+        device.fpga_mut().update_with_sys_time(i * period_ns);
+        assert_eq!(i as usize % 4, device.fpga().current_mod_idx());
+    }
+    device.fpga_mut().update_with_sys_time(4 * 25_000);
+    assert_eq!(3, device.fpga().current_mod_idx());
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub(crate) fn write<P: Port>(port: &mut P, cfg: &ConfigPatternPayload) {
     ctl.write(ADDR_PATTERN_MODE0 + bank_offset, cfg.emission_type() as u16);
     ctl.write(ADDR_PATTERN_CYCLE0 + bank_offset, (cfg.size() - 1) as u16);
     ctl.write(ADDR_PATTERN_FREQ_DIV0 + bank_offset, cfg.divider());
-    ctl.write(ADDR_PATTERN_SOUND_SPEED0 + bank_offset, cfg.sound_speed());
+    ctl.write(ADDR_PATTERN_SOUND_SPEED0 + bank_offset, cfg.wavelength());
     ctl.write(
         ADDR_PATTERN_NUM_FOCI0 + bank_offset,
         cfg.num_foci().map_or(0, |n| u16::from(n.get())),

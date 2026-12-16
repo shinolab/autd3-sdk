@@ -30,7 +30,7 @@ module controller (
     logic [8-1:0] function_bits;
     always_comb begin
         function_bits = 8'd0;
-        function_bits[params::FuncDynamicFreqBit] = 1'b0;
+        function_bits[params::FuncDynamicFreqBit] = 1'b1;
         function_bits[params::FuncFlashOtaBit] = 1'b1;
         function_bits[params::FuncStrictSilencerGuardBit] = 1'b1;
         function_bits[params::FuncCpuWatchdogBit] = 1'b1;
