@@ -29,7 +29,7 @@ package params {
     const FlashUsrAccessUpdate: bit<32> = 32'h55504454;
 
     const VersionNumMajor: bit<8> = 8'd0;
-    const VersionNumMinor: bit<8> = 8'd15;
+    const VersionNumMinor: bit<8> = 8'd16;
     const VersionNumPatch: bit<8> = 8'd0;
 
     enum CTL_FLAG_BIT: i32 {

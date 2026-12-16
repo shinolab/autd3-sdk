@@ -2,6 +2,27 @@
 
 # Rust
 
+## [0.16.0] - 2026-12-16
+
+### 💥 Breaking Changes
+
+- [**breaking**] Support no_std in autd3-rs-core and autd3-rs with a pluggable Transport
+- [**breaking**] Retry open exchanges until answered instead of failing after a fixed count
+
+### 🚀 Features
+
+- Accept SyncIdx, SysTime and Gpio transitions into infinite-loop banks
+- Make the ultrasound frequency selectable via the dynamic-freq feature
+
+### 🐛 Bug Fixes
+
+- *(deps)* Bump serde to 1.0.230, serde_json to 1.0.157 and dompurify for audit
+
+### 📦 Dependencies
+
+- *(deps)* Update outdated dependencies
+- *(deps)* Bump if-addrs from 0.15.0 to 0.16.0 in /bindings/ffi
+
 ## [0.15.0] - 2026-12-01
 
 ### 💥 Breaking Changes
@@ -552,6 +573,21 @@
 - *(ffi)* Sync C ABI with autd3-rs response/checker API and add pattern buffer accessors
 
 # Python
+
+## [0.16.0] - 2026-12-16
+
+### 💥 Breaking Changes
+
+- [**breaking**] Support no_std in autd3-rs-core and autd3-rs with a pluggable Transport
+
+### 🐛 Bug Fixes
+
+- *(deps)* Bump serde to 1.0.230, serde_json to 1.0.157 and dompurify for audit
+
+### 📦 Dependencies
+
+- *(deps)* Update outdated dependencies
+- *(deps)* Bump if-addrs from 0.15.0 to 0.16.0 in /bindings/python
 
 ## [0.15.0] - 2026-12-01
 
@@ -1239,6 +1275,20 @@
 
 # Simulator
 
+## [0.16.0] - 2026-12-16
+
+### 💥 Breaking Changes
+
+- [**breaking**] Support no_std in autd3-rs-core and autd3-rs with a pluggable Transport
+
+### 🐛 Bug Fixes
+
+- *(deps)* Bump serde to 1.0.230, serde_json to 1.0.157 and dompurify for audit
+
+### 📦 Dependencies
+
+- *(deps)* Update outdated dependencies
+
 ## [0.15.0] - 2026-12-01
 
 ### 📦 Dependencies
@@ -1412,6 +1462,16 @@
 
 # Console
 
+## [0.16.0] - 2026-12-16
+
+### 🐛 Bug Fixes
+
+- *(deps)* Bump serde to 1.0.230, serde_json to 1.0.157 and dompurify for audit
+
+### 📦 Dependencies
+
+- *(deps)* Update outdated dependencies
+
 ## [0.15.0] - 2026-12-01
 
 ### 📦 Dependencies
@@ -1541,6 +1601,17 @@
 - Derive simulator device count from client geometry
 
 # Firmware
+
+## [0.16.0] - 2026-12-16
+
+### 🚀 Features
+
+- Accept SyncIdx, SysTime and Gpio transitions into infinite-loop banks
+- Make the ultrasound frequency selectable via the dynamic-freq feature
+
+### 📦 Dependencies
+
+- *(deps)* Update outdated dependencies
 
 ## [0.15.0] - 2026-12-01
 

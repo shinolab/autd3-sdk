@@ -24,6 +24,7 @@ const LOCK_WORKSPACES: &[&str] = &[
     "extras/autd3-rs-emulator",
     "extras/autd3-rs-pattern-holo-wgpu",
     "firmware/cpu/board",
+    "recipes/nucleo-f439zi-embassy",
     "simulator",
 ];
 
@@ -419,7 +420,7 @@ pub(crate) fn run_bump_version(root: &Path, cmd: &BumpVersionCmd) -> Result<()> 
                 println!("  cargo xtask simulator build");
                 println!("  cargo xtask console build");
                 println!(
-                    "  git add Cargo.toml Cargo.lock CHANGELOG.md bindings/ffi/Cargo.toml bindings/ffi/Cargo.lock bindings/python/Cargo.toml bindings/python/Cargo.lock 'bindings/python/*/pyproject.toml' bindings/csharp/Directory.Build.props bindings/csharp/src/AUTD3.Core/Native.cs extras/autd3-rs-emulator/Cargo.toml extras/autd3-rs-emulator/Cargo.lock extras/autd3-rs-pattern-holo-wgpu/Cargo.toml extras/autd3-rs-pattern-holo-wgpu/Cargo.lock simulator/Cargo.toml simulator/Cargo.lock console/Cargo.toml console/Cargo.lock console/dist.toml 'bindings/unity/*/package.json' doc/src/content/docs"
+                    "  git add Cargo.toml Cargo.lock CHANGELOG.md bindings/ffi/Cargo.toml bindings/ffi/Cargo.lock bindings/python/Cargo.toml bindings/python/Cargo.lock 'bindings/python/*/pyproject.toml' bindings/csharp/Directory.Build.props bindings/csharp/src/AUTD3.Core/Native.cs extras/autd3-rs-emulator/Cargo.toml extras/autd3-rs-emulator/Cargo.lock extras/autd3-rs-pattern-holo-wgpu/Cargo.toml extras/autd3-rs-pattern-holo-wgpu/Cargo.lock simulator/Cargo.toml simulator/Cargo.lock recipes/nucleo-f439zi-embassy/Cargo.lock console/Cargo.toml console/Cargo.lock console/dist.toml 'bindings/unity/*/package.json' doc/src/content/docs"
                 );
             }
             "simulator" => {
@@ -436,7 +437,7 @@ pub(crate) fn run_bump_version(root: &Path, cmd: &BumpVersionCmd) -> Result<()> 
                 println!("  cargo xtask rust build         # check the bump builds");
                 println!("  cargo xtask cpu build");
                 println!(
-                    "  git add firmware/fpga/Veryl.toml firmware/fpga/rtl/sources_1/new/headers/params.veryl firmware/fpga/rtl/sources_1/new/headers/params.sv firmware/cpu/fw/src/fpga_params.rs firmware/cpu/fw/Cargo.toml firmware/cpu/wire/Cargo.toml firmware/cpu/board/Cargo.toml firmware/cpu/board/Cargo.lock Cargo.toml Cargo.lock doc/src/content/docs CHANGELOG.md"
+                    "  git add firmware/fpga/Veryl.toml firmware/fpga/rtl/sources_1/new/headers/params.veryl firmware/fpga/rtl/sources_1/new/headers/params.sv firmware/cpu/fw/src/fpga_params.rs firmware/cpu/fw/Cargo.toml firmware/cpu/wire/Cargo.toml firmware/cpu/board/Cargo.toml firmware/cpu/board/Cargo.lock recipes/nucleo-f439zi-embassy/Cargo.lock Cargo.toml Cargo.lock doc/src/content/docs CHANGELOG.md"
                 );
             }
             _ => {}

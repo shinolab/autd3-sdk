@@ -29,7 +29,7 @@ package params;
     localparam bit [32-1:0] FlashUsrAccessUpdate = 32'h55504454;
 
     localparam bit [8-1:0] VersionNumMajor = 8'd0;
-    localparam bit [8-1:0] VersionNumMinor = 8'd15;
+    localparam bit [8-1:0] VersionNumMinor = 8'd16;
     localparam bit [8-1:0] VersionNumPatch = 8'd0;
 
     typedef enum int {

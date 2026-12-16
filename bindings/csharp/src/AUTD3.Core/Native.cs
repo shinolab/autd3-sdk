@@ -147,7 +147,7 @@ namespace AUTD3
     internal static class NativeAbi
     {
         internal const ushort Major = 0;
-        internal const ushort Minor = 15;
+        internal const ushort Minor = 16;
         internal const ushort Patch = 0;
 
         internal const int ErrorBufferLength = 1024;
