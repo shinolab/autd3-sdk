@@ -91,7 +91,8 @@ module controller (
     }
 
     var mod_stage_finite: logic;
-    var mod_now_finite: logic;
+    var mod_stage_waits: logic;
+    var mod_now_waits: logic;
     var mod_stage_all: logic;
     var mod_now_all: logic;
     var mod_stage_ng: logic<params::NumBanks>;
@@ -99,13 +100,18 @@ module controller (
     var mod_transition_invalid: logic;
     var mod_reject: logic;
     assign mod_stage_finite = mod_stage.REP[mod_stage.REQ_RD_BANK] != params::RepInfinite;
-    assign mod_now_finite = MOD_SETTINGS.REP[MOD_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
-    assign mod_now_all = if mod_now_finite ?
+    assign mod_stage_waits = inside mod_stage.TRANSITION_MODE {
+        params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
+    };
+    assign mod_now_waits = inside MOD_SETTINGS.TRANSITION_MODE {
+        params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
+    };
+    assign mod_now_all = if mod_now_waits ?
         MOD_EXT_ACTIVE
     :
         (MOD_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
     ;
-    assign mod_stage_all = if mod_stage_finite ?
+    assign mod_stage_all = if mod_stage_waits ?
         mod_now_all
     :
         (mod_stage.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
@@ -114,22 +120,19 @@ module controller (
         var stage_used: logic;
         var now_used: logic;
         assign stage_used = mod_stage_all | (mod_stage.REQ_RD_BANK == b as 1)
-            | (mod_stage_finite & (MOD_BANK == b as 1));
-        assign now_used = mod_now_all | (MOD_SETTINGS.REQ_RD_BANK == b as 1) | (mod_now_finite & (MOD_BANK == b as 1));
+            | (mod_stage_waits & (MOD_BANK == b as 1));
+        assign now_used = mod_now_all | (MOD_SETTINGS.REQ_RD_BANK == b as 1) | (mod_now_waits & (MOD_BANK == b as 1));
         assign mod_stage_ng[b] = stage_used & (mod_stage.FREQ_DIV[b] <: SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY);
         assign mod_now_ng[b] = now_used & (MOD_SETTINGS.FREQ_DIV[b] <: silencer_stage.COMPLETION_STEPS_INTENSITY);
     }
-    assign mod_transition_invalid = if mod_stage_finite ?
-        !(inside mod_stage.TRANSITION_MODE {
-            params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
-        })
-    :
-        !(inside mod_stage.TRANSITION_MODE {params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT})
-    ;
+    assign mod_transition_invalid = !mod_stage_waits
+        & (mod_stage_finite
+            | !(inside mod_stage.TRANSITION_MODE {params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT}));
     assign mod_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|mod_stage_ng)) | mod_transition_invalid;
 
     var pattern_stage_finite: logic;
-    var pattern_now_finite: logic;
+    var pattern_stage_waits: logic;
+    var pattern_now_waits: logic;
     var pattern_stage_all: logic;
     var pattern_now_all: logic;
     var pattern_stage_ng: logic<params::NumBanks>;
@@ -137,13 +140,18 @@ module controller (
     var pattern_transition_invalid: logic;
     var pattern_reject: logic;
     assign pattern_stage_finite = pattern_stage.REP[pattern_stage.REQ_RD_BANK] != params::RepInfinite;
-    assign pattern_now_finite = PATTERN_SETTINGS.REP[PATTERN_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
-    assign pattern_now_all = if pattern_now_finite ?
+    assign pattern_stage_waits = inside pattern_stage.TRANSITION_MODE {
+        params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
+    };
+    assign pattern_now_waits = inside PATTERN_SETTINGS.TRANSITION_MODE {
+        params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
+    };
+    assign pattern_now_all = if pattern_now_waits ?
         PATTERN_EXT_ACTIVE
     :
         (PATTERN_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
     ;
-    assign pattern_stage_all = if pattern_stage_finite ?
+    assign pattern_stage_all = if pattern_stage_waits ?
         pattern_now_all
     :
         (pattern_stage.TRANSITION_MODE == params::TRANSITION_MODE::EXT)
@@ -152,9 +160,9 @@ module controller (
         var stage_used: logic;
         var now_used: logic;
         assign stage_used = pattern_stage_all | (pattern_stage.REQ_RD_BANK == b as 1)
-            | (pattern_stage_finite & (PATTERN_BANK == b as 1));
+            | (pattern_stage_waits & (PATTERN_BANK == b as 1));
         assign now_used = pattern_now_all | (PATTERN_SETTINGS.REQ_RD_BANK == b as 1)
-            | (pattern_now_finite & (PATTERN_BANK == b as 1));
+            | (pattern_now_waits & (PATTERN_BANK == b as 1));
         assign pattern_stage_ng[b] = stage_used
             & ((pattern_stage.FREQ_DIV[b] <: SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY)
                 | (pattern_stage.FREQ_DIV[b] <: SILENCER_SETTINGS.COMPLETION_STEPS_PHASE));
@@ -162,13 +170,11 @@ module controller (
             & ((PATTERN_SETTINGS.FREQ_DIV[b] <: silencer_stage.COMPLETION_STEPS_INTENSITY)
                 | (PATTERN_SETTINGS.FREQ_DIV[b] <: silencer_stage.COMPLETION_STEPS_PHASE));
     }
-    assign pattern_transition_invalid = if pattern_stage_finite ?
-        !(inside pattern_stage.TRANSITION_MODE {
-            params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO
-        })
-    :
-        !(inside pattern_stage.TRANSITION_MODE {params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT})
-    ;
+    assign pattern_transition_invalid = !pattern_stage_waits
+        & (pattern_stage_finite
+            | !(inside pattern_stage.TRANSITION_MODE {
+                params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT
+            }));
     assign pattern_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|pattern_stage_ng)) | pattern_transition_invalid;
 
     var silencer_reject: logic;
@@ -857,7 +863,7 @@ module controller (
 #[test(test_controller)]
 module test_controller {
     const WQ: u32 = 64;
-    const NCASE: u32 = 64;
+    const NCASE: u32 = 67;
 
     inst bus: $tb::clock_gen #( period: 200 );
     inst clk: $tb::clock_gen #( period: 48828 );
@@ -1113,12 +1119,12 @@ module test_controller {
         cases[42] = {2'd1, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[43] = {2'd0, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[44] = {2'd1, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[45] = {2'd0, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[46] = {2'd1, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[47] = {2'd0, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[48] = {2'd1, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[49] = {2'd0, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[50] = {2'd1, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[45] = {2'd0, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[46] = {2'd1, 1'b1, 8'h00, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[47] = {2'd0, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[48] = {2'd1, 1'b1, 8'h01, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[49] = {2'd0, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[50] = {2'd1, 1'b1, 8'h02, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[51] = {2'd0, 1'b1, 8'h03, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[52] = {2'd1, 1'b1, 8'h03, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[53] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
@@ -1127,10 +1133,15 @@ module test_controller {
         cases[56] = {2'd1, 1'b1, 8'hF0, 16'd100, 16'd100, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[57] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
         cases[58] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b1, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[59] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[60] = {2'd2, 1'b0, 8'h02, 16'd200, 16'd200, 16'h0000, 16'h0000, 1'b1, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
-        cases[61] = {2'd2, 1'b0, 8'h00, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
-        ncase = 62;
+        cases[59] = {2'd0, 1'b0, 8'h00, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b1, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[60] = {2'd0, 1'b0, 8'hFF, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[61] = {2'd0, 1'b1, 8'hFF, 16'd100, 16'd100, 16'hFFFF, 16'h0000, 1'b1, 2'd3, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[62] = {2'd2, 1'b0, 8'h02, 16'd200, 16'd200, 16'h0000, 16'h0000, 1'b1, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[63] = {2'd2, 1'b0, 8'h00, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[64] = {2'd0, 1'b0, 8'h00, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b0, 2'd2, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[65] = {2'd2, 1'b0, 8'h02, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b1, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        cases[66] = {2'd2, 1'b0, 8'h00, 16'd8, 16'd8, 16'h0000, 16'h0000, 1'b0, 2'd0, 2'd0, 1'b1, 1'b0, 1'b0};
+        ncase = 67;
         mod_in.UPDATE = 1'b1;
         mod_in.REQ_RD_BANK = rnd.get_range(0, 1) as 1;
         mod_in.TRANSITION_VALUE = {

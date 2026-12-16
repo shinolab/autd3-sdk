@@ -27,23 +27,20 @@ import csSample from "@codes/csharp/examples/tutorial/loop.cs?raw";
 ## 遷移タイミング
 
 再生対象のバンクへ切り替えるタイミングは `transition_mode` で指定する.
-使用できるモードは, 遷移先バンクのループ設定 (`loop_behavior`) によって制限される.
-
-遷移先が無限ループのとき使用できるモード.
 
 - `Immediate` (デフォルト): 書き込み後, 直ちにバンクを切り替える.
 - `Ext`: 拡張モード. バンク内の再生が終わると次のバンクへ自動で切り替わる.
-
-遷移先が有限ループのとき使用できるモード.
-
 - `SyncIdx`: 切り替え対象バンクの再生インデックスが 0 に戻ったタイミングで切り替える.
 - `SysTime { time }`: 指定した [デバイス時刻](/autd3-sdk/api/basics/sys-time/) `time` に切り替える (Python / C# では `TransitionMode.SysTime(time)`).
 - `Gpio(GpioIn)`: 指定した [GPIO 入力ピン](/autd3-sdk/hardware/gpio)がアサートされている間に, 切り替え対象バンクの再生インデックスが変化したタイミングで切り替える.
 
-これ以外の組み合わせはデバイスが拒否し, `InvalidTransitionMode` のエラーになる.
+遷移先が無限ループのときはすべてのモードを使用できる.
+遷移先が有限ループのときは `SyncIdx` / `SysTime` / `Gpio` だけを使用でき, `Immediate` / `Ext` は使用できない.
+
+`SyncIdx` / `SysTime` / `Gpio` で切り替えたバンクは, 再生インデックス 0 から再生される.
 
 :::note
-ループと遷移の諸々の制約は複数のデバイスを同期させるために存在している.
+有限ループの制約は複数のデバイスを同期させるために存在している.
 :::
 
 ループ設定と同様, 遷移タイミングもバンクを切り替えたときにのみ作用する.

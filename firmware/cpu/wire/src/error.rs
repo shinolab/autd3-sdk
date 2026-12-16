@@ -28,7 +28,7 @@ impl Error {
             Self::InvalidPayload => "invalid payload",
             Self::InvalidSilencerSetting => "invalid silencer setting",
             Self::InvalidTransitionMode => {
-                "the transition mode does not match the loop of the target bank (a finite loop takes SyncIdx, SysTime or Gpio; an infinite loop takes Immediate or Ext)"
+                "the transition mode does not match the loop of the target bank (a finite loop takes SyncIdx, SysTime or Gpio)"
             }
             Self::FpgaTimeout => "FPGA did not acknowledge a register update in time",
             Self::SyncNotReady => {

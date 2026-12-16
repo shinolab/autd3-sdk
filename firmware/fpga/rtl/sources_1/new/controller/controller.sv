@@ -88,7 +88,8 @@ module controller (
     endfunction
 
     logic mod_stage_finite;
-    logic mod_now_finite;
+    logic mod_stage_waits;
+    logic mod_now_waits;
     logic mod_stage_all;
     logic mod_now_all;
     logic [params::NumBanks-1:0] mod_stage_ng;
@@ -96,13 +97,18 @@ module controller (
     logic mod_transition_invalid;
     logic mod_reject;
     always_comb mod_stage_finite = mod_stage.REP[mod_stage.REQ_RD_BANK] != params::RepInfinite;
-    always_comb mod_now_finite = MOD_SETTINGS.REP[MOD_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
-    always_comb mod_now_all = ((mod_now_finite) ? (
+    always_comb mod_stage_waits = ((mod_stage.TRANSITION_MODE) inside {
+        params::TRANSITION_MODE_SYNC_IDX, params::TRANSITION_MODE_SYS_TIME, params::TRANSITION_MODE_GPIO
+    });
+    always_comb mod_now_waits = ((MOD_SETTINGS.TRANSITION_MODE) inside {
+        params::TRANSITION_MODE_SYNC_IDX, params::TRANSITION_MODE_SYS_TIME, params::TRANSITION_MODE_GPIO
+    });
+    always_comb mod_now_all = ((mod_now_waits) ? (
         MOD_EXT_ACTIVE
     ) : (
         (MOD_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE_EXT)
     ));
-    always_comb mod_stage_all = ((mod_stage_finite) ? (
+    always_comb mod_stage_all = ((mod_stage_waits) ? (
         mod_now_all
     ) : (
         (mod_stage.TRANSITION_MODE == params::TRANSITION_MODE_EXT)
@@ -111,24 +117,21 @@ module controller (
         logic stage_used;
         logic now_used;
         always_comb stage_used = mod_stage_all | (mod_stage.REQ_RD_BANK == 1'(b))
-            | (mod_stage_finite & (MOD_BANK == 1'(b)));
+            | (mod_stage_waits & (MOD_BANK == 1'(b)));
         always_comb now_used = mod_now_all | (MOD_SETTINGS.REQ_RD_BANK == 1'(b))
-            | (mod_now_finite & (MOD_BANK == 1'(b)));
+            | (mod_now_waits & (MOD_BANK == 1'(b)));
         always_comb mod_stage_ng[b] = stage_used
             & (mod_stage.FREQ_DIV[b] < SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY);
         always_comb mod_now_ng[b] = now_used & (MOD_SETTINGS.FREQ_DIV[b] < silencer_stage.COMPLETION_STEPS_INTENSITY);
     end
-    always_comb mod_transition_invalid = ((mod_stage_finite) ? (
-        !(((mod_stage.TRANSITION_MODE) inside {
-            params::TRANSITION_MODE_SYNC_IDX, params::TRANSITION_MODE_SYS_TIME, params::TRANSITION_MODE_GPIO
-        }))
-    ) : (
-        !(((mod_stage.TRANSITION_MODE) inside {params::TRANSITION_MODE_IMMEDIATE, params::TRANSITION_MODE_EXT}))
-    ));
+    always_comb mod_transition_invalid = !mod_stage_waits
+        & (mod_stage_finite
+            | !(((mod_stage.TRANSITION_MODE) inside {params::TRANSITION_MODE_IMMEDIATE, params::TRANSITION_MODE_EXT})));
     always_comb mod_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|mod_stage_ng)) | mod_transition_invalid;
 
     logic pattern_stage_finite;
-    logic pattern_now_finite;
+    logic pattern_stage_waits;
+    logic pattern_now_waits;
     logic pattern_stage_all;
     logic pattern_now_all;
     logic [params::NumBanks-1:0] pattern_stage_ng;
@@ -136,13 +139,18 @@ module controller (
     logic pattern_transition_invalid;
     logic pattern_reject;
     always_comb pattern_stage_finite = pattern_stage.REP[pattern_stage.REQ_RD_BANK] != params::RepInfinite;
-    always_comb pattern_now_finite = PATTERN_SETTINGS.REP[PATTERN_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
-    always_comb pattern_now_all = ((pattern_now_finite) ? (
+    always_comb pattern_stage_waits = ((pattern_stage.TRANSITION_MODE) inside {
+        params::TRANSITION_MODE_SYNC_IDX, params::TRANSITION_MODE_SYS_TIME, params::TRANSITION_MODE_GPIO
+    });
+    always_comb pattern_now_waits = ((PATTERN_SETTINGS.TRANSITION_MODE) inside {
+        params::TRANSITION_MODE_SYNC_IDX, params::TRANSITION_MODE_SYS_TIME, params::TRANSITION_MODE_GPIO
+    });
+    always_comb pattern_now_all = ((pattern_now_waits) ? (
         PATTERN_EXT_ACTIVE
     ) : (
         (PATTERN_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE_EXT)
     ));
-    always_comb pattern_stage_all = ((pattern_stage_finite) ? (
+    always_comb pattern_stage_all = ((pattern_stage_waits) ? (
         pattern_now_all
     ) : (
         (pattern_stage.TRANSITION_MODE == params::TRANSITION_MODE_EXT)
@@ -151,9 +159,9 @@ module controller (
         logic stage_used;
         logic now_used;
         always_comb stage_used = pattern_stage_all | (pattern_stage.REQ_RD_BANK == 1'(b))
-            | (pattern_stage_finite & (PATTERN_BANK == 1'(b)));
+            | (pattern_stage_waits & (PATTERN_BANK == 1'(b)));
         always_comb now_used = pattern_now_all | (PATTERN_SETTINGS.REQ_RD_BANK == 1'(b))
-            | (pattern_now_finite & (PATTERN_BANK == 1'(b)));
+            | (pattern_now_waits & (PATTERN_BANK == 1'(b)));
         always_comb pattern_stage_ng[b] = stage_used
             & ((pattern_stage.FREQ_DIV[b] < SILENCER_SETTINGS.COMPLETION_STEPS_INTENSITY)
                 | (pattern_stage.FREQ_DIV[b] < SILENCER_SETTINGS.COMPLETION_STEPS_PHASE));
@@ -161,13 +169,11 @@ module controller (
             & ((PATTERN_SETTINGS.FREQ_DIV[b] < silencer_stage.COMPLETION_STEPS_INTENSITY)
                 | (PATTERN_SETTINGS.FREQ_DIV[b] < silencer_stage.COMPLETION_STEPS_PHASE));
     end
-    always_comb pattern_transition_invalid = ((pattern_stage_finite) ? (
-        !(((pattern_stage.TRANSITION_MODE) inside {
-            params::TRANSITION_MODE_SYNC_IDX, params::TRANSITION_MODE_SYS_TIME, params::TRANSITION_MODE_GPIO
-        }))
-    ) : (
-        !(((pattern_stage.TRANSITION_MODE) inside {params::TRANSITION_MODE_IMMEDIATE, params::TRANSITION_MODE_EXT}))
-    ));
+    always_comb pattern_transition_invalid = !pattern_stage_waits
+        & (pattern_stage_finite
+            | !(((pattern_stage.TRANSITION_MODE) inside {
+                params::TRANSITION_MODE_IMMEDIATE, params::TRANSITION_MODE_EXT
+            })));
     always_comb pattern_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|pattern_stage_ng)) | pattern_transition_invalid;
 
     logic silencer_reject;

@@ -322,7 +322,8 @@ pub(crate) fn gen_controller(fpga_dir: &Path, check: bool) -> Result<()> {
         writeln!(
             &mut source,
             r"    var {name}_stage_finite: logic;
-    var {name}_now_finite: logic;
+    var {name}_stage_waits: logic;
+    var {name}_now_waits: logic;
     var {name}_stage_all: logic;
     var {name}_now_all: logic;
     var {name}_stage_ng: logic<params::NumBanks>;
@@ -330,18 +331,19 @@ pub(crate) fn gen_controller(fpga_dir: &Path, check: bool) -> Result<()> {
     var {name}_transition_invalid: logic;
     var {name}_reject: logic;
     assign {name}_stage_finite = {name}_stage.REP[{name}_stage.REQ_RD_BANK] != params::RepInfinite;
-    assign {name}_now_finite = {upper}_SETTINGS.REP[{upper}_SETTINGS.REQ_RD_BANK] != params::RepInfinite;
-    assign {name}_now_all = if {name}_now_finite ? {upper}_EXT_ACTIVE : ({upper}_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE::EXT);
-    assign {name}_stage_all = if {name}_stage_finite ? {name}_now_all : ({name}_stage.TRANSITION_MODE == params::TRANSITION_MODE::EXT);
+    assign {name}_stage_waits = inside {name}_stage.TRANSITION_MODE {{params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO}};
+    assign {name}_now_waits = inside {upper}_SETTINGS.TRANSITION_MODE {{params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO}};
+    assign {name}_now_all = if {name}_now_waits ? {upper}_EXT_ACTIVE : ({upper}_SETTINGS.TRANSITION_MODE == params::TRANSITION_MODE::EXT);
+    assign {name}_stage_all = if {name}_stage_waits ? {name}_now_all : ({name}_stage.TRANSITION_MODE == params::TRANSITION_MODE::EXT);
     for b in 0..params::NumBanks :gen_{name}_strict_guard {{
         var stage_used: logic;
         var now_used: logic;
-        assign stage_used = {name}_stage_all | ({name}_stage.REQ_RD_BANK == b as 1) | ({name}_stage_finite & ({upper}_BANK == b as 1));
-        assign now_used = {name}_now_all | ({upper}_SETTINGS.REQ_RD_BANK == b as 1) | ({name}_now_finite & ({upper}_BANK == b as 1));
+        assign stage_used = {name}_stage_all | ({name}_stage.REQ_RD_BANK == b as 1) | ({name}_stage_waits & ({upper}_BANK == b as 1));
+        assign now_used = {name}_now_all | ({upper}_SETTINGS.REQ_RD_BANK == b as 1) | ({name}_now_waits & ({upper}_BANK == b as 1));
         assign {name}_stage_ng[b] = stage_used & {};
         assign {name}_now_ng[b] = now_used & {};
     }}
-    assign {name}_transition_invalid = if {name}_stage_finite ? !(inside {name}_stage.TRANSITION_MODE {{params::TRANSITION_MODE::SYNC_IDX, params::TRANSITION_MODE::SYS_TIME, params::TRANSITION_MODE::GPIO}}) : !(inside {name}_stage.TRANSITION_MODE {{params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT}});
+    assign {name}_transition_invalid = !{name}_stage_waits & ({name}_stage_finite | !(inside {name}_stage.TRANSITION_MODE {{params::TRANSITION_MODE::IMMEDIATE, params::TRANSITION_MODE::EXT}}));
     assign {name}_reject = (is_strict(SILENCER_SETTINGS.FLAG) & (|{name}_stage_ng)) | {name}_transition_invalid;
 ",
             violates(&format!("{name}_stage.FREQ_DIV[b]"), "SILENCER_SETTINGS"),

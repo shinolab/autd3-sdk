@@ -122,7 +122,7 @@ mod tests {
     #[case(TransitionModeKind::SyncIdx, 0)]
     #[case(TransitionModeKind::SysTime, 4_000_000_000)]
     #[case(TransitionModeKind::Gpio, 1)]
-    fn a_transition_for_a_finite_loop_is_written_as_is(
+    fn a_triggered_transition_is_written_as_is(
         #[case] mode: TransitionModeKind,
         #[case] value: u64,
     ) {

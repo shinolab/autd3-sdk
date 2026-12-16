@@ -118,6 +118,7 @@ impl Chain {
 struct BankRequest {
     req: usize,
     finite: bool,
+    waits: bool,
     all: bool,
 }
 
@@ -390,17 +391,25 @@ impl FpgaEmulator {
     fn bank_request(
         config: &[u16; 256],
         chain: Chain,
-        all_when_finite: impl FnOnce() -> bool,
+        all_when_waiting: impl FnOnce() -> bool,
     ) -> BankRequest {
+        use fw::TransitionModeKind::{Ext, Gpio, SyncIdx, SysTime};
         let regs = chain.regs();
         let req = config[reg(regs.req_rd_bank)] as usize & 1;
         let finite = config[reg(regs.rep) + req] != fw::REP_INFINITE;
-        let all = if finite {
-            all_when_finite()
+        let mode = fw::TransitionModeKind::from_u8(config[reg(regs.transition_mode)] as u8);
+        let waits = matches!(mode, Some(SyncIdx | SysTime | Gpio));
+        let all = if waits {
+            all_when_waiting()
         } else {
-            config[reg(regs.transition_mode)] == fw::TransitionModeKind::Ext.as_u8() as u16
+            mode == Some(Ext)
         };
-        BankRequest { req, finite, all }
+        BankRequest {
+            req,
+            finite,
+            waits,
+            all,
+        }
     }
 
     fn latched_request(&self, chain: Chain) -> BankRequest {
@@ -422,7 +431,7 @@ impl FpgaEmulator {
     ) -> bool {
         let cur_bank = self.swapchain(chain).cur_bank();
         (0..NUM_BANKS).any(|bank| {
-            (request.all || bank == request.req || (request.finite && bank == cur_bank))
+            (request.all || bank == request.req || (request.waits && bank == cur_bank))
                 && config[reg(chain.regs().freq_div) + bank] < steps
         })
     }
@@ -441,13 +450,13 @@ impl FpgaEmulator {
     }
 
     fn transition_latch_rejected(&self, chain: Chain) -> bool {
-        use fw::TransitionModeKind::{Ext, Gpio, Immediate, SyncIdx, SysTime};
+        use fw::TransitionModeKind::{Gpio, SyncIdx, SysTime};
         let mode = fw::TransitionModeKind::from_u8(
             self.controller[reg(chain.regs().transition_mode)] as u8,
         );
         !matches!(
             (self.staged_request(chain).finite, mode),
-            (true, Some(SyncIdx | SysTime | Gpio)) | (false, Some(Immediate | Ext))
+            (true, Some(SyncIdx | SysTime | Gpio)) | (false, Some(_))
         )
     }
 

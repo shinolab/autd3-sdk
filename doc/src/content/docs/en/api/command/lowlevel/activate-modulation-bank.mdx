@@ -35,10 +35,11 @@ import { excerpt } from "@lib/excerpt";
 | `Gpio(GpioIn)`       | When the playback index changes while the specified GPIO input pin is asserted |
 | `Ext`                | Extended mode (automatically switches to the next bank when playback within the bank finishes) |
 
-`Immediate` / `Ext` are for infinite-loop banks.
-Use `SyncIdx` / `SysTime` / `Gpio` for finite-loop banks.
+Every mode can be used for an infinite-loop bank.
+`SyncIdx` / `SysTime` / `Gpio` can be used for a finite-loop bank; `Immediate` / `Ext` result in an error.
 
-The device rejects a transition mode that does not match the loop setting of the destination bank with an `InvalidTransitionMode` error.
+A bank switched to with `SyncIdx` / `SysTime` / `Gpio` is played from playback index 0.
+Requesting the bank that is playing (or, while a switch is pending, the bank being waited for) with `SyncIdx` / `SysTime` / `Gpio` does nothing and is not an error.
 
 ## Example
 
