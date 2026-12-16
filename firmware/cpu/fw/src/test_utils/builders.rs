@@ -15,6 +15,7 @@ use crate::cmd::gpio_out::GpioOutPayload;
 use crate::cmd::output_mask::OutputMaskPayload;
 use crate::cmd::phase_corr::PhaseCorrPayload;
 use crate::cmd::pwe::PwePayload;
+use crate::cmd::ultrasound_freq::SetUltrasoundFreqPayload;
 use crate::cmd::write_pattern_fused::WritePatternFusedPayload;
 use crate::fpga::{REP_INFINITE, TransitionModeKind};
 use crate::fpga_params::NUM_BANKS;
@@ -149,7 +150,7 @@ pub(crate) fn config_pattern(
     divider: u16,
     size: u32,
     num_foci: u8,
-    sound_speed: u16,
+    wavelength: u16,
 ) -> Frame {
     config_pattern_rep(
         bank,
@@ -157,7 +158,7 @@ pub(crate) fn config_pattern(
         divider,
         size,
         num_foci,
-        sound_speed,
+        wavelength,
         REP_INFINITE,
     )
 }
@@ -169,7 +170,7 @@ pub(crate) fn config_pattern_rep(
     divider: u16,
     size: u32,
     num_foci: u8,
-    sound_speed: u16,
+    wavelength: u16,
     rep: u16,
 ) -> Frame {
     let payload: std::vec::Vec<u8> = [bank, emission_type]
@@ -177,7 +178,7 @@ pub(crate) fn config_pattern_rep(
         .chain(divider.to_le_bytes())
         .chain(size.to_le_bytes())
         .chain([num_foci])
-        .chain(sound_speed.to_le_bytes())
+        .chain(wavelength.to_le_bytes())
         .chain(rep.to_le_bytes())
         .collect();
     Frame::from_payload(Cmd::ConfigPattern, payload.as_slice())
@@ -258,6 +259,15 @@ pub(crate) fn fpga_config(sync_phase_lock: u8, gains: [u16; 3]) -> Frame {
         sync_phase_lock,
     );
     f
+}
+
+pub(crate) fn ultrasound_freq(ticks_per_ms: u16) -> Frame {
+    Frame::from_payload(
+        Cmd::SetUltrasoundFreq,
+        &SetUltrasoundFreqPayload {
+            ticks_per_ms: ticks_per_ms.into(),
+        },
+    )
 }
 
 pub(crate) fn gpio_in(values: [u8; 4]) -> Frame {

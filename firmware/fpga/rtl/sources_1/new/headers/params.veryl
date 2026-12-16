@@ -9,7 +9,6 @@ package params {
     const EmissionRdAddrWidth: i32 = $clog2(EmissionMaxIndices * 64);
     const NumFociMax: i32 = 8;
 
-    const UltrasoundFreqHz: i32 = 40000;
     const RepInfinite: bit<16> = 16'hFFFF;
     const SyncCycleTicks: i32 = 20480;
 
@@ -67,6 +66,7 @@ package params {
         PWE_TABLE = 8'h06,
         WATCHDOG = 8'h07,
         SYNC_PS = 8'h08,
+        CLK = 8'h09,
         MOD = 8'h40,
         EMISSION = 8'hC0,
     }
@@ -104,6 +104,15 @@ package params {
         RATE_MAX = 8'h09,
         FINE_EXITS = 8'h0A,
         TDC_BUF = 8'h80,
+    }
+
+    enum ADDR_CLK: logic<8> {
+        CTL = 8'h00,
+        STATUS = 8'h01,
+        DIVCLK_MULT = 8'h02,
+        MULT_FRAC = 8'h03,
+        OUT0 = 8'h04,
+        CYCLE_TICKS = 8'h05,
     }
 
     enum FLASH_OP: logic<8> {

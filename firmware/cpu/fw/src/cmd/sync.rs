@@ -3,14 +3,12 @@ use autd3_cpu_wire::value::SysTime;
 
 use crate::cmd::cpu_config::CpuConfig;
 use crate::fpga;
-use crate::fpga_params::{ADDR_SYNC_TIME_0, CtlFlags, SYNC_CYCLE_TICKS};
+use crate::fpga_params::{ADDR_SYNC_TIME_0, CtlFlags};
 use crate::port::Port;
 use crate::proto::Error;
 
-const _: () =
-    assert!(SysTime::from_nanos(SYNC_CYCLE_NS as u64).fpga_ticks() == SYNC_CYCLE_TICKS as u64);
-
 pub(crate) fn handle<P: Port>(port: &mut P, config: &CpuConfig) -> Result<(), Error> {
+    let ticks_per_ms = fpga::cycle_ticks(port);
     let next_edge = port
         .next_sync_edge(config.sync_guard.as_nanos() as u32)
         .ok_or(Error::SyncNotReady)?
@@ -30,7 +28,7 @@ pub(crate) fn handle<P: Port>(port: &mut P, config: &CpuConfig) -> Result<(), Er
     let mut ctl = fpga::controller(port);
     ctl.write_u64(
         ADDR_SYNC_TIME_0,
-        SysTime::from_nanos(next_edge).fpga_ticks(),
+        SysTime::from_nanos(next_edge).fpga_ticks(ticks_per_ms),
     );
     ctl.set_and_wait_update(CtlFlags::SYNC_SET, fpga::FPGA_WAIT_UPDATE_MAX_POLLS)?;
     let latched_at = port.sys_time().ok_or(Error::SyncNotReady)?;
@@ -45,7 +43,7 @@ pub(crate) fn handle<P: Port>(port: &mut P, config: &CpuConfig) -> Result<(), Er
 mod tests {
     use core::num::NonZeroU64;
 
-    use crate::fpga_params::{ADDR_SYNC_TIME_0, CtlFlags};
+    use crate::fpga_params::{ADDR_CLK_CYCLE_TICKS, ADDR_SYNC_TIME_0, CtlFlags};
     use crate::proto::{Cmd, Error, FRAME_BYTES_MAX, REPLY_DATA_BYTES_MAX};
     use crate::test_utils::mock::{Frame, Harness};
 
@@ -84,6 +82,20 @@ mod tests {
         assert_eq!(h.latch_count(CtlFlags::SYNC_SET), 1);
         assert!(!h.ctl_flags().contains(CtlFlags::SYNC_SET));
         assert!(h.port.sys_time_reads.is_empty());
+    }
+
+    #[test]
+    fn synchronize_converts_the_edge_with_the_current_cycle_ticks() {
+        let mut h = harness(&[Some(EDGE)], &[Some(EDGE - 250_000), Some(EDGE - 240_000)]);
+        h.port.clk_regs[usize::from(ADDR_CLK_CYCLE_TICKS)] = 20278;
+
+        h.deliver(&Frame::new(Cmd::Synchronize));
+
+        assert_eq!(h.status(), Error::None);
+        let ticks = EDGE / CYCLE * 20278;
+        for i in 0..4 {
+            assert_eq!(h.ctl(ADDR_SYNC_TIME_0 + i), (ticks >> (16 * i)) as u16);
+        }
     }
 
     #[test]

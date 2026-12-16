@@ -13,6 +13,7 @@ categories.workspace = true
 
 [features]
 default = ["std"]
+dynamic-freq = ["autd3-rs-core/dynamic-freq"]
 std = [
     "autd3-rs-core/std",
     "thiserror/std",

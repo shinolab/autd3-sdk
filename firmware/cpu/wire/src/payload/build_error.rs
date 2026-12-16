@@ -41,6 +41,10 @@ pub enum PayloadBuildError {
     SoundSpeedZero,
     #[error("sound_speed {m_s} m/s exceeds the representable maximum {max} m/s")]
     SoundSpeedTooLarge { m_s: f32, max: f32 },
+    #[error("wavelength must be >= 1/2560 mm")]
+    WavelengthZero,
+    #[error("wavelength {mm} mm exceeds the representable maximum {max} mm")]
+    WavelengthTooLarge { mm: f32, max: f32 },
     #[error("silencer completion time {0:?} must be a multiple of the ultrasound period")]
     SilencerCompletionTimeNotMultiple(Duration),
     #[error("silencer completion time {0:?} is out of range (1..=65535 ultrasound periods)")]

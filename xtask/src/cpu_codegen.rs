@@ -14,9 +14,6 @@ struct IpConst {
     elem_bits: u64,
 }
 
-const CLK_WIZ_IP: &str = "clk_wiz";
-const CLK_OUT_FREQ_KEY: &str = "CLKOUT1_REQUESTED_OUT_FREQ";
-
 const IP_CONSTS: &[IpConst] = &[
     IpConst {
         name: "MOD_BUFFER_SAMPLES",
@@ -219,10 +216,7 @@ fn emit(out: &mut String, c: &Const) {
         || name == "FLASH_BUF_BYTES"
     {
         "usize"
-    } else if name == "EMISSION_MAX_INDICES"
-        || name == "ULTRASOUND_FREQ_HZ"
-        || name.starts_with("FLASH_")
-    {
+    } else if name == "EMISSION_MAX_INDICES" || name.starts_with("FLASH_") {
         "u32"
     } else if name == "NUM_FOCI_MAX" || name.starts_with("VERSION_NUM_") {
         "u8"
@@ -322,26 +316,6 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
         })
     }
 
-    fn mhz_to_hz(s: &str) -> Option<u64> {
-        let (int, frac) = s.split_once('.').unwrap_or((s, ""));
-        if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let Ok(frac_digits) = u32::try_from(frac.len()) else {
-            return None;
-        };
-        if frac_digits > 6 || !frac.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let scale = 10u64.pow(6 - frac_digits);
-        let frac_hz = if frac.is_empty() {
-            0
-        } else {
-            frac.parse::<u64>().ok()? * scale
-        };
-        Some(int.parse::<u64>().ok()? * 1_000_000 + frac_hz)
-    }
-
     let params = root.join(PARAMS_VERYL_REL);
     let text = std::fs::read_to_string(&params)
         .with_context(|| format!("failed to read {}", params.display()))?;
@@ -393,24 +367,6 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
             value: y_max.to_string(),
         },
     ];
-    let clk_xci = root
-        .join(IP_DIR_REL)
-        .join(CLK_WIZ_IP)
-        .join(format!("{CLK_WIZ_IP}.xci"));
-    let clk_text = std::fs::read_to_string(&clk_xci)
-        .with_context(|| format!("failed to read {}", clk_xci.display()))?;
-    let mhz = xci_value_str(&clk_text, CLK_OUT_FREQ_KEY)
-        .with_context(|| format!("missing {CLK_OUT_FREQ_KEY} in {}", clk_xci.display()))?;
-    let hz = mhz_to_hz(mhz).with_context(|| {
-        format!(
-            "cannot parse {CLK_OUT_FREQ_KEY}={mhz:?} in {}",
-            clk_xci.display()
-        )
-    })?;
-    let clk_consts = vec![Const {
-        name: "FPGA_CLK_FREQ_HZ".to_string(),
-        value: hz.to_string(),
-    }];
     let mut consts = Vec::new();
     let mut enums: Vec<Enum> = Vec::new();
     let mut read_enum = false;
@@ -530,17 +486,6 @@ pub(crate) fn gen_param(root: &Path) -> Result<()> {
             let _ = writeln!(
                 wire,
                 "pub const {}: i32 = {};",
-                c.name,
-                group_decimal(&c.value)
-            );
-        }
-    }
-    if !clk_consts.is_empty() {
-        wire.push('\n');
-        for c in clk_consts {
-            let _ = writeln!(
-                wire,
-                "pub const {}: u32 = {};",
                 c.name,
                 group_decimal(&c.value)
             );

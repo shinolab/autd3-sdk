@@ -34,6 +34,7 @@ autd3_cpu_wire::wire_enum_u8! {
         PweTable = 0x6,
         Watchdog = 0x7,
         SyncPs = 0x8,
+        Clk = 0x9,
         Mod = 0x40,
         Emission = 0xC0,
     }
@@ -67,6 +68,13 @@ pub const ADDR_SYNC_PS_RATE_MIN: u16 = 0x8;
 pub const ADDR_SYNC_PS_RATE_MAX: u16 = 0x9;
 pub const ADDR_SYNC_PS_FINE_EXITS: u16 = 0xA;
 pub const ADDR_SYNC_PS_TDC_BUF: u16 = 0x80;
+
+pub const ADDR_CLK_CTL: u16 = 0x0;
+pub const ADDR_CLK_STATUS: u16 = 0x1;
+pub const ADDR_CLK_DIVCLK_MULT: u16 = 0x2;
+pub const ADDR_CLK_MULT_FRAC: u16 = 0x3;
+pub const ADDR_CLK_OUT0: u16 = 0x4;
+pub const ADDR_CLK_CYCLE_TICKS: u16 = 0x5;
 
 autd3_cpu_wire::wire_enum_u8! {
     pub enum FlashOp {

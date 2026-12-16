@@ -1,0 +1,459 @@
+module clk_config (
+    BUS_CLK: input 'bus clock,
+    CLK: input 'sys clock,
+    EN: input 'bus logic,
+    WE: input 'bus logic,
+    ADDR: input 'bus logic<8>,
+    DATA_IN: input 'bus logic<16>,
+    DATA_OUT: output 'bus logic<16>,
+    LOCKED: input 'mrcc logic,
+    AXI_REQ: output 'bus settings::clk_axi_req_t,
+    AXI_RESP: input 'bus settings::clk_axi_resp_t,
+    GATE: output 'sys logic,
+    CYCLE_TICKS: output 'sys logic<15>,
+) {
+    enum state_t: logic<3> {
+        IDLE,
+        GATE_WAIT,
+        ISSUE,
+        RESP,
+        WAIT_UNLOCK,
+        WAIT_LOCK,
+    }
+
+    #[allow(initial_assign)]
+    var state: 'bus state_t;
+    #[allow(initial_assign)]
+    var write_step: 'bus logic<2>;
+    #[allow(initial_assign)]
+    var gate_cnt: 'bus logic<12>;
+    #[allow(initial_assign)]
+    var gate_req: 'bus logic;
+    #[allow(initial_assign)]
+    var divclk_mult_reg: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var mult_frac_reg: 'bus logic<10>;
+    #[allow(initial_assign)]
+    var out0_reg: 'bus logic<8>;
+    #[allow(initial_assign)]
+    var cycle_ticks_reg: 'bus logic<15>;
+    #[allow(initial_assign)]
+    var cycle_ticks_toggle: 'bus logic;
+    #[allow(initial_assign)]
+    var rdata: 'bus logic<16>;
+    #[allow(initial_assign)]
+    var awaddr: 'bus logic<11>;
+    #[allow(initial_assign)]
+    var awvalid: 'bus logic;
+    #[allow(initial_assign)]
+    var wdata: 'bus logic<32>;
+    #[allow(initial_assign)]
+    var wvalid: 'bus logic;
+    #[allow(initial_assign)]
+    var bready: 'bus logic;
+    #[allow(initial_assign)]
+    var cycle_ticks: 'sys logic<15>;
+
+    var locked_sync: 'bus logic;
+    var cycle_ticks_written: 'sys logic;
+    var busy: 'bus logic;
+
+    initial {
+        state = state_t::IDLE;
+        write_step = 2'd0;
+        gate_cnt = '0;
+        gate_req = 1'b0;
+        divclk_mult_reg = 16'h2801;
+        mult_frac_reg = '0;
+        out0_reg = 8'd50;
+        cycle_ticks_reg = params::SyncCycleTicks as 15;
+        cycle_ticks_toggle = 1'b0;
+        rdata = '0;
+        awaddr = '0;
+        awvalid = 1'b0;
+        wdata = '0;
+        wvalid = 1'b0;
+        bready = 1'b0;
+        cycle_ticks = params::SyncCycleTicks as 15;
+    }
+
+    unsafe (cdc) {
+        inst locked_cdc: cdc_sync (
+            CLK: BUS_CLK,
+            D: LOCKED,
+            Q: locked_sync,
+        );
+
+        inst gate_cdc: cdc_sync (
+            CLK,
+            D: gate_req,
+            Q: GATE,
+        );
+
+        inst cycle_ticks_cdc: cdc_toggle (
+            CLK,
+            TOGGLE: cycle_ticks_toggle,
+            PULSE: cycle_ticks_written,
+        );
+    }
+
+    assign AXI_REQ.AWADDR = awaddr;
+    assign AXI_REQ.AWVALID = awvalid;
+    assign AXI_REQ.WDATA = wdata;
+    assign AXI_REQ.WVALID = wvalid;
+    assign AXI_REQ.BREADY = bready;
+    assign DATA_OUT = rdata;
+    assign CYCLE_TICKS = cycle_ticks;
+    assign busy = state != state_t::IDLE;
+
+    always_ff (BUS_CLK) {
+        if WE & EN {
+            case ADDR {
+                params::ADDR_CLK::DIVCLK_MULT: divclk_mult_reg = DATA_IN;
+                params::ADDR_CLK::MULT_FRAC: mult_frac_reg = DATA_IN[9:0];
+                params::ADDR_CLK::OUT0: out0_reg = DATA_IN[7:0];
+                params::ADDR_CLK::CYCLE_TICKS: {
+                    cycle_ticks_reg = DATA_IN[14:0];
+                    cycle_ticks_toggle = ~cycle_ticks_toggle;
+                }
+                default: {}
+            }
+        }
+        if EN {
+            case ADDR {
+                params::ADDR_CLK::STATUS: rdata = {14'd0, locked_sync, busy};
+                params::ADDR_CLK::DIVCLK_MULT: rdata = divclk_mult_reg;
+                params::ADDR_CLK::MULT_FRAC: rdata = {6'd0, mult_frac_reg};
+                params::ADDR_CLK::OUT0: rdata = {8'd0, out0_reg};
+                params::ADDR_CLK::CYCLE_TICKS: rdata = {1'b0, cycle_ticks_reg};
+                default: rdata = 16'd0;
+            }
+        }
+    }
+
+    always_ff (BUS_CLK) {
+        case state {
+            state_t::IDLE: {
+                if WE & EN & (ADDR == params::ADDR_CLK::CTL) {
+                    gate_req = 1'b1;
+                    gate_cnt = '0;
+                    write_step = 2'd0;
+                    state = state_t::GATE_WAIT;
+                }
+            }
+            state_t::GATE_WAIT: {
+                gate_cnt = gate_cnt + 12'd1;
+                if gate_cnt == 12'hFFF {
+                    awaddr = 11'h200;
+                    wdata = {6'd0, mult_frac_reg, divclk_mult_reg};
+                    awvalid = 1'b1;
+                    wvalid = 1'b1;
+                    state = state_t::ISSUE;
+                }
+            }
+            state_t::ISSUE: {
+                if AXI_RESP.AWREADY {
+                    awvalid = 1'b0;
+                }
+                if AXI_RESP.WREADY {
+                    wvalid = 1'b0;
+                }
+                if (~awvalid | AXI_RESP.AWREADY) & (~wvalid | AXI_RESP.WREADY) {
+                    bready = 1'b1;
+                    state = state_t::RESP;
+                }
+            }
+            state_t::RESP: {
+                if AXI_RESP.BVALID {
+                    bready = 1'b0;
+                    if write_step == 2'd2 {
+                        state = state_t::WAIT_UNLOCK;
+                    } else {
+                        if write_step == 2'd0 {
+                            awaddr = 11'h208;
+                            wdata = {24'd0, out0_reg};
+                        } else {
+                            awaddr = 11'h25C;
+                            wdata = 32'd3;
+                        }
+                        write_step = write_step + 2'd1;
+                        awvalid = 1'b1;
+                        wvalid = 1'b1;
+                        state = state_t::ISSUE;
+                    }
+                }
+            }
+            state_t::WAIT_UNLOCK: {
+                if ~locked_sync {
+                    state = state_t::WAIT_LOCK;
+                }
+            }
+            state_t::WAIT_LOCK: {
+                if locked_sync {
+                    gate_req = 1'b0;
+                    state = state_t::IDLE;
+                }
+            }
+            default: state = state_t::IDLE;
+        }
+    }
+
+    unsafe (cdc) {
+        always_ff (CLK) {
+            if cycle_ticks_written {
+                cycle_ticks = cycle_ticks_reg;
+            }
+        }
+    }
+}
+
+#[test(test_clk_config)]
+module test_clk_config {
+    import params::*;
+
+    inst clk: $tb::clock_gen;
+
+    var en: logic;
+    var we: logic;
+    var addr: logic<8>;
+    var data_in: logic<16>;
+    var data_out: logic<16>;
+    var axi_req: settings::clk_axi_req_t;
+    var axi_resp: settings::clk_axi_resp_t;
+    var gate: logic;
+    var cycle_ticks: logic<15>;
+
+    #[allow(initial_assign)]
+    var locked: logic;
+    #[allow(initial_assign)]
+    var log_count: u32;
+    #[allow(initial_assign)]
+    var log_addr: logic<11> [4];
+    #[allow(initial_assign)]
+    var log_data: logic<32> [4];
+    #[allow(initial_assign)]
+    var log_gate: logic [4];
+    #[allow(initial_assign)]
+    var accepted: logic;
+    #[allow(initial_assign)]
+    var bvalid: logic;
+    #[allow(initial_assign)]
+    var since_load: u32;
+    #[allow(initial_assign)]
+    var loaded: logic;
+    #[allow(initial_assign)]
+    var gate_cycles: u32;
+
+    var elapsed: u32;
+    var limit: u32;
+    var gate_wait: u32;
+    var unlock_at: u32;
+    var relock_at: u32;
+
+    unsafe (cdc) {
+        inst dut: clk_config (
+            BUS_CLK: clk,
+            CLK: clk,
+            EN: en,
+            WE: we,
+            ADDR: addr,
+            DATA_IN: data_in,
+            DATA_OUT: data_out,
+            LOCKED: locked,
+            AXI_REQ: axi_req,
+            AXI_RESP: axi_resp,
+            GATE: gate,
+            CYCLE_TICKS: cycle_ticks,
+        );
+    }
+
+    assign axi_resp.AWREADY = axi_req.AWVALID & axi_req.WVALID & ~accepted;
+    assign axi_resp.WREADY = axi_req.AWVALID & axi_req.WVALID & ~accepted;
+    assign axi_resp.BVALID = bvalid;
+
+    always_ff (clk) {
+        if gate {
+            gate_cycles = gate_cycles + 1;
+        }
+        if axi_req.AWVALID & axi_req.WVALID & ~accepted {
+            accepted = 1'b1;
+            log_addr[log_count[1:0]] = axi_req.AWADDR;
+            log_data[log_count[1:0]] = axi_req.WDATA;
+            log_gate[log_count[1:0]] = gate;
+            log_count = log_count + 1;
+            if (axi_req.AWADDR == 11'h25C) && (axi_req.WDATA == 32'd3) {
+                loaded = 1'b1;
+                since_load = 0;
+            }
+        } else if accepted & ~bvalid {
+            bvalid = 1'b1;
+        } else if bvalid & axi_req.BREADY {
+            bvalid = 1'b0;
+            accepted = 1'b0;
+        }
+        if loaded {
+            since_load = since_load + 1;
+            if since_load == unlock_at {
+                locked = 1'b0;
+            }
+            if since_load == relock_at {
+                locked = 1'b1;
+                loaded = 1'b0;
+            }
+        }
+    }
+
+    initial {
+        locked = 1'b1;
+        log_count = 0;
+        accepted = 1'b0;
+        bvalid = 1'b0;
+        since_load = 0;
+        loaded = 1'b0;
+        gate_cycles = 0;
+        gate_wait = 4096;
+        unlock_at = 12;
+        relock_at = 300;
+        limit = 20000;
+        en = 1'b0;
+        we = 1'b0;
+        addr = 8'd0;
+        data_in = 16'd0;
+
+        clk.next(16);
+        $assert(cycle_ticks == 15'd20480);
+        $assert(gate == 1'b0);
+
+        en = 1'b1;
+        addr = ADDR_CLK::DIVCLK_MULT;
+        clk.next(1);
+        en = 1'b0;
+        clk.next(1);
+        $assert(data_out == 16'h2801);
+        en = 1'b1;
+        addr = ADDR_CLK::OUT0;
+        clk.next(1);
+        en = 1'b0;
+        clk.next(1);
+        $assert(data_out == 16'd50);
+        en = 1'b1;
+        addr = ADDR_CLK::STATUS;
+        clk.next(1);
+        en = 1'b0;
+        clk.next(1);
+        $assert(data_out == 16'b10);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_CLK::DIVCLK_MULT;
+        data_in = 16'h2701;
+        clk.next(1);
+        addr = ADDR_CLK::MULT_FRAC;
+        data_in = 16'd625;
+        clk.next(1);
+        addr = ADDR_CLK::OUT0;
+        data_in = 16'd51;
+        clk.next(1);
+        addr = ADDR_CLK::CYCLE_TICKS;
+        data_in = 16'd20275;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(8);
+        $assert(cycle_ticks == 15'd20275);
+        en = 1'b1;
+        addr = ADDR_CLK::MULT_FRAC;
+        clk.next(1);
+        en = 1'b0;
+        clk.next(1);
+        $assert(data_out == 16'd625);
+        en = 1'b1;
+        addr = ADDR_CLK::CYCLE_TICKS;
+        clk.next(1);
+        en = 1'b0;
+        clk.next(1);
+        $assert(data_out == 16'd20275);
+        $assert(log_count == 0);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_CLK::CTL;
+        data_in = 16'd1;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        clk.next(4);
+        $assert(gate == 1'b1);
+        en = 1'b1;
+        addr = ADDR_CLK::STATUS;
+        clk.next(1);
+        en = 1'b0;
+        clk.next(1);
+        $assert(data_out[0] == 1'b1);
+
+        elapsed = 0;
+        for _c in 0..limit {
+            if log_count != 0 {
+                break;
+            }
+            clk.next(1);
+            elapsed = elapsed + 1;
+        }
+        $assert(elapsed + 8 >= gate_wait);
+        $assert(gate_cycles + 8 >= gate_wait);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_CLK::CTL;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+
+        for _c in 0..limit {
+            en = 1'b1;
+            addr = ADDR_CLK::STATUS;
+            clk.next(1);
+            en = 1'b0;
+            clk.next(1);
+            if data_out[0] == 1'b0 {
+                break;
+            }
+        }
+        $assert(data_out == 16'b10);
+        $assert(log_count == 3);
+        $assert(log_addr[0] == 11'h200);
+        $assert(log_data[0] == {6'd0, 10'd625, 16'h2701});
+        $assert(log_addr[1] == 11'h208);
+        $assert(log_data[1] == 32'd51);
+        $assert(log_addr[2] == 11'h25C);
+        $assert(log_data[2] == 32'd3);
+        $assert(log_gate[0] == 1'b1);
+        $assert(log_gate[2] == 1'b1);
+        $assert(locked == 1'b1);
+        clk.next(4);
+        $assert(gate == 1'b0);
+        $assert(cycle_ticks == 15'd20275);
+
+        en = 1'b1;
+        we = 1'b1;
+        addr = ADDR_CLK::CTL;
+        clk.next(1);
+        en = 1'b0;
+        we = 1'b0;
+        for _c in 0..limit {
+            en = 1'b1;
+            addr = ADDR_CLK::STATUS;
+            clk.next(1);
+            en = 1'b0;
+            clk.next(1);
+            if data_out[0] == 1'b0 {
+                break;
+            }
+        }
+        $assert(log_count == 6);
+        clk.next(4);
+        $assert(gate == 1'b0);
+
+        $finish();
+    }
+}

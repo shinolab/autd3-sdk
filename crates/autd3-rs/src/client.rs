@@ -14,6 +14,8 @@ use crate::geometry::Geometry;
 use crate::response::Response;
 use crate::udp::TransportOption;
 use crate::value::SysTime;
+#[cfg(feature = "dynamic-freq")]
+use crate::value::UltrasoundFreq;
 
 pub struct Client {
     controller: Arc<Controller>,
@@ -63,6 +65,12 @@ impl Client {
     #[must_use]
     pub fn geometry(&self) -> &Geometry {
         self.controller.geometry()
+    }
+
+    #[cfg(feature = "dynamic-freq")]
+    #[must_use]
+    pub fn ultrasound_freq(&self) -> UltrasoundFreq {
+        self.controller.ultrasound_freq()
     }
 
     pub fn device_time_now(&self) -> Result<SysTime, Error> {
@@ -175,7 +183,10 @@ mod tests {
     async fn send_streaming_does_not_activate_a_bank_whose_write_was_rejected() {
         let (mut client, device) = open_client(None).await;
         let data = [0u8; 4];
-        let modulation = Modulation::new(SamplingConfig::FREQ_4K, &data);
+        let modulation = Modulation::new(
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+            &data,
+        );
 
         let answer = async {
             let (write, host) = next_request(&device).await;
@@ -207,7 +218,10 @@ mod tests {
     async fn send_streaming_activates_the_bank_after_the_writes_complete() {
         let (mut client, device) = open_client(None).await;
         let data = [0u8; 4];
-        let modulation = Modulation::new(SamplingConfig::FREQ_4K, &data);
+        let modulation = Modulation::new(
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+            &data,
+        );
 
         let answer = async {
             let mut cmds = Vec::new();
@@ -233,7 +247,10 @@ mod tests {
     async fn send_streaming_keeps_at_most_max_inflight_frames_unanswered() {
         let (mut client, device) = open_client(None).await;
         let data = vec![0u8; crate::protocol::PAYLOAD_BYTES * MAX_INFLIGHT];
-        let modulation = Modulation::new(SamplingConfig::FREQ_4K, &data);
+        let modulation = Modulation::new(
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+            &data,
+        );
 
         let answer = async {
             let mut unanswered = Vec::new();
@@ -272,7 +289,7 @@ mod tests {
         let data = vec![0u8; crate::protocol::PAYLOAD_BYTES * MAX_INFLIGHT];
 
         let mut left_unanswered = tokio::select! {
-            _ = client.send_streaming(Modulation::new(SamplingConfig::FREQ_4K, &data)) => {
+            _ = client.send_streaming(Modulation::new(SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()), &data)) => {
                 unreachable!("no frame was answered")
             }
             unanswered = async {
@@ -306,7 +323,10 @@ mod tests {
             }
         };
         let (sent, ()) = tokio::join!(
-            client.send_streaming(Modulation::new(SamplingConfig::FREQ_4K, &data)),
+            client.send_streaming(Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data
+            )),
             answer
         );
 

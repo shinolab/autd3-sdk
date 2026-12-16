@@ -1,3 +1,6 @@
+#[cfg(feature = "dynamic-freq")]
+use crate::Length;
+#[cfg(not(feature = "dynamic-freq"))]
 use crate::Velocity;
 use crate::commands::Command;
 use crate::commands::operation::{ActivatePatternBank, ConfigFociStm, WriteFociBuffer, num_foci};
@@ -8,7 +11,10 @@ use crate::value::{ControlPoints, LoopBehavior, PatternBank, SamplingConfig, Tra
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FociStmOption {
     pub bank: PatternBank,
+    #[cfg(not(feature = "dynamic-freq"))]
     pub sound_speed: Velocity,
+    #[cfg(feature = "dynamic-freq")]
+    pub wavelength: Length,
     pub loop_behavior: LoopBehavior,
     pub transition_mode: TransitionMode,
 }
@@ -17,7 +23,10 @@ impl Default for FociStmOption {
     fn default() -> Self {
         Self {
             bank: PatternBank::B0,
+            #[cfg(not(feature = "dynamic-freq"))]
             sound_speed: Velocity::from_m_s(340.0),
+            #[cfg(feature = "dynamic-freq")]
+            wavelength: Length::from_mm(8.5),
             loop_behavior: LoopBehavior::Infinite,
             transition_mode: TransitionMode::Immediate,
         }
@@ -62,7 +71,10 @@ impl Command for FociStm<'_> {
                 config: self.config,
                 size,
                 num_foci,
+                #[cfg(not(feature = "dynamic-freq"))]
                 sound_speed: self.option.sound_speed,
+                #[cfg(feature = "dynamic-freq")]
+                wavelength: self.option.wavelength,
                 loop_behavior: self.option.loop_behavior,
             })?
             .push(ActivatePatternBank {
@@ -101,7 +113,11 @@ mod tests {
         ];
         let frames = build(
             1,
-            FociStm::new(SamplingConfig::FREQ_4K, &points, FociStmOption::default()),
+            FociStm::new(
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
+                &points,
+                FociStmOption::default(),
+            ),
         )
         .unwrap();
 
@@ -189,7 +205,11 @@ mod tests {
         let points: Vec<ControlPoints> = (0..max_foci_per_frame + 5)
             .map(|i| ControlPoints::from(Point3::new(0.0, 0.0, i as f32 * 0.1)))
             .collect();
-        let stm = FociStm::new(SamplingConfig::FREQ_4K, &points, FociStmOption::default());
+        let stm = FociStm::new(
+            SamplingConfig::new(NonZeroU16::new(10).unwrap()),
+            &points,
+            FociStmOption::default(),
+        );
 
         let datagrams = build(1, stm).unwrap();
 
@@ -213,7 +233,11 @@ mod tests {
         assert!(matches!(
             build(
                 1,
-                FociStm::new(SamplingConfig::FREQ_4K, &points, FociStmOption::default())
+                FociStm::new(
+                    SamplingConfig::new(NonZeroU16::new(10).unwrap()),
+                    &points,
+                    FociStmOption::default()
+                )
             ),
             Err(Error::InvalidPayload(PayloadError::FociEmpty))
         ));
@@ -228,7 +252,7 @@ mod tests {
         let frames = build(
             1,
             FociStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
                 &points,
                 FociStmOption {
                     bank: PatternBank::B1,
@@ -252,7 +276,11 @@ mod tests {
 
         let frames = build(
             1,
-            FociStm::new(SamplingConfig::FREQ_4K, &points, FociStmOption::default()),
+            FociStm::new(
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
+                &points,
+                FociStmOption::default(),
+            ),
         )
         .unwrap();
         assert_eq!(
@@ -264,7 +292,7 @@ mod tests {
         let frames = build(
             1,
             FociStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
                 &points,
                 FociStmOption {
                     loop_behavior: LoopBehavior::ONCE,
@@ -292,7 +320,7 @@ mod tests {
         let frames = build(
             1,
             FociStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
                 &points,
                 FociStmOption {
                     transition_mode: TransitionMode::Gpio(GpioIn::I1),

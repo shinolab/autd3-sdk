@@ -14,6 +14,11 @@ module memory (
     SYNC_TDC_CLK: input 'tdc clock,
     SYNC_TDC_CTL: output 'sys settings::sync_tdc_ctl_t,
     SYNC_TDC_STATUS: input 'tdc settings::sync_tdc_status_t,
+    CLK_LOCKED: input 'mrcc logic,
+    CLK_AXI_REQ: output 'bus settings::clk_axi_req_t,
+    CLK_AXI_RESP: input 'bus settings::clk_axi_resp_t,
+    CLK_GATE: output 'sys logic,
+    CYCLE_TICKS: output 'sys logic<15>,
 ) {
     const FlashBufSelect: logic<8> = params::BRAM_SELECT::FLASH_BUF;
     const ModSelect: logic<8> = params::BRAM_SELECT::MOD;
@@ -29,15 +34,17 @@ module memory (
     var flash_dout: 'bus logic<16>;
     var watchdog_dout: 'bus logic<16>;
     var sync_ps_dout: 'bus logic<16>;
+    var clk_config_dout: 'bus logic<16>;
     var pwe_table_dout: 'sys logic<16>;
     var mod_value: 'sys logic<8> [params::NumBanks];
     var emission_value: 'sys logic<64> [params::NumBanks];
 
-    enum rd_sel_t: logic<2> {
+    enum rd_sel_t: logic<3> {
         CTL,
         FLASH,
         WATCHDOG,
         SYNC_PS,
+        CLK_CONFIG,
     }
 
     #[allow(initial_assign)]
@@ -118,6 +125,7 @@ module memory (
             rd_sel_t::FLASH: data_out = flash_dout;
             rd_sel_t::WATCHDOG: data_out = watchdog_dout;
             rd_sel_t::SYNC_PS: data_out = sync_ps_dout;
+            rd_sel_t::CLK_CONFIG: data_out = clk_config_dout;
             default: data_out = ctl_dout;
         }
     }
@@ -130,6 +138,7 @@ module memory (
     var pwe_table_en: 'bus logic;
     var watchdog_en: 'bus logic;
     var sync_ps_en: 'bus logic;
+    var clk_config_en: 'bus logic;
     var mod_en: 'bus logic [params::NumBanks];
     var mod_rd_en: 'sys logic [params::NumBanks];
     var emission_en: 'bus logic [params::NumBanks];
@@ -143,6 +152,7 @@ module memory (
     assign pwe_table_en = (select == params::BRAM_SELECT::PWE_TABLE) & en;
     assign watchdog_en = (select == params::BRAM_SELECT::WATCHDOG) & en;
     assign sync_ps_en = (select == params::BRAM_SELECT::SYNC_PS) & en;
+    assign clk_config_en = (select == params::BRAM_SELECT::CLK) & en;
     for i in 0..params::NumBanks :gen_bank_en {
         assign mod_en[i] = (select[7:6] == ModSelect[7:6]) & en & (mod_mem_wr_bank == i);
         assign mod_rd_en[i] = MOD_BUS.RD_EN & (MOD_BUS.BANK == i);
@@ -157,6 +167,8 @@ module memory (
             rd_sel = rd_sel_t::WATCHDOG;
         } else if sync_ps_en {
             rd_sel = rd_sel_t::SYNC_PS;
+        } else if clk_config_en {
+            rd_sel = rd_sel_t::CLK_CONFIG;
         } else if ctl_en {
             rd_sel = rd_sel_t::CTL;
         }
@@ -378,6 +390,23 @@ module memory (
         );
     }
 
+    unsafe (cdc) {
+        inst clk_config_0: clk_config (
+            BUS_CLK: bus_clk,
+            CLK,
+            EN: clk_config_en,
+            WE: we,
+            ADDR: addr[7:0],
+            DATA_IN: data_q,
+            DATA_OUT: clk_config_dout,
+            LOCKED: CLK_LOCKED,
+            AXI_REQ: CLK_AXI_REQ,
+            AXI_RESP: CLK_AXI_RESP,
+            GATE: CLK_GATE,
+            CYCLE_TICKS,
+        );
+    }
+
     assign MOD_BUS.VALUE = mod_value[MOD_BUS.BANK];
     for i in 0..params::NumBanks :gen_mod_bram {
         #[ifdef(AUTD3_NATIVE_SIM)]
@@ -480,6 +509,11 @@ module test_mem_cnt {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -591,6 +625,11 @@ module test_mem_emission_foci {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -744,6 +783,11 @@ module test_mem_emission_raw {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -898,6 +942,11 @@ module test_mem_mod {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -1031,6 +1080,11 @@ module test_mem_pwe_table {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -1146,6 +1200,11 @@ module test_sync_ps_regs {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 
@@ -1383,6 +1442,11 @@ module test_sync_ps_stats {
             SYNC_TDC_CLK: tdc_clk,
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
+            CLK_LOCKED: 1'b1,
+            CLK_AXI_REQ: _,
+            CLK_AXI_RESP: '0,
+            CLK_GATE: _,
+            CYCLE_TICKS: _,
         );
     }
 

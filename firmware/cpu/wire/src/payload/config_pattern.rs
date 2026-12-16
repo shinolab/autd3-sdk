@@ -17,11 +17,9 @@ pub struct ConfigPatternPayload {
     divider: U16,
     size: U32,
     num_foci: Option<NonZeroU8>,
-    sound_speed: U16,
+    wavelength: U16,
     rep: U16,
 }
-
-const SOUND_SPEED_UNITS_PER_M_S: f32 = 64.0;
 
 impl ConfigPatternPayload {
     pub fn raw(
@@ -46,18 +44,43 @@ impl ConfigPatternPayload {
             divider: U16::new(config.divide().get()),
             size: U32::new(size as u32),
             num_foci: None,
-            sound_speed: U16::new(0),
+            wavelength: U16::new(0),
             rep: U16::new(loop_behavior.rep()),
         })
     }
 
-    #[allow(clippy::cast_sign_loss)]
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    pub fn wavelength_from_mm(wavelength_mm: f32) -> Result<NonZeroU16, PayloadBuildError> {
+        let wavelength = wavelength_mm * 2560.0 + 0.5;
+        if wavelength >= f32::from(u16::MAX) + 1.0 {
+            return Err(PayloadBuildError::WavelengthTooLarge {
+                mm: wavelength_mm,
+                max: f32::from(u16::MAX) / 2560.0,
+            });
+        }
+        NonZeroU16::new(wavelength as u16).ok_or(PayloadBuildError::WavelengthZero)
+    }
+
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    pub fn wavelength_from_sound_speed_at_40khz(
+        sound_speed_m_s: f32,
+    ) -> Result<NonZeroU16, PayloadBuildError> {
+        let sound_speed = sound_speed_m_s * 64.0 + 0.5;
+        if sound_speed >= f32::from(u16::MAX) + 1.0 {
+            return Err(PayloadBuildError::SoundSpeedTooLarge {
+                m_s: sound_speed_m_s,
+                max: f32::from(u16::MAX) / 64.0,
+            });
+        }
+        NonZeroU16::new(sound_speed as u16).ok_or(PayloadBuildError::SoundSpeedZero)
+    }
+
     pub fn foci(
         bank: PatternBank,
         config: SamplingConfig,
         size: usize,
         num_foci: u8,
-        sound_speed_m_s: f32,
+        wavelength: NonZeroU16,
         loop_behavior: LoopBehavior,
     ) -> Result<Self, PayloadBuildError> {
         if size < BUFFER_SIZE_MIN {
@@ -80,23 +103,13 @@ impl ConfigPatternPayload {
                 capacity: MAX_FOCI_TOTAL,
             });
         }
-        let sound_speed = sound_speed_m_s * SOUND_SPEED_UNITS_PER_M_S + 0.5;
-        if sound_speed >= f32::from(u16::MAX) + 1.0 {
-            return Err(PayloadBuildError::SoundSpeedTooLarge {
-                m_s: sound_speed_m_s,
-                max: f32::from(u16::MAX) / SOUND_SPEED_UNITS_PER_M_S,
-            });
-        }
-        let Some(sound_speed) = NonZeroU16::new(sound_speed as u16) else {
-            return Err(PayloadBuildError::SoundSpeedZero);
-        };
         Ok(Self {
             bank,
             emission_type: EmissionType::Foci,
             divider: U16::new(config.divide().get()),
             size: U32::new(size as u32),
             num_foci: Some(foci_per_index),
-            sound_speed: U16::new(sound_speed.get()),
+            wavelength: U16::new(wavelength.get()),
             rep: U16::new(loop_behavior.rep()),
         })
     }
@@ -127,8 +140,8 @@ impl ConfigPatternPayload {
     }
 
     #[must_use]
-    pub const fn sound_speed(&self) -> u16 {
-        self.sound_speed.get()
+    pub const fn wavelength(&self) -> u16 {
+        self.wavelength.get()
     }
 
     #[must_use]
@@ -151,7 +164,7 @@ impl ConfigPatternPayload {
                 }
             }
             EmissionType::Foci => {
-                if p.sound_speed() == 0
+                if p.wavelength() == 0
                     || p.num_foci.is_none_or(|num_foci| {
                         num_foci.get() > NUM_FOCI_MAX
                             || !(BUFFER_SIZE_MIN as u32
@@ -173,7 +186,7 @@ assert_layout!(ConfigPatternPayload {
     divider: 2,
     size: 4,
     num_foci: 8,
-    sound_speed: 9,
+    wavelength: 9,
     rep: 11,
 } size 13);
 
@@ -184,7 +197,7 @@ mod tests {
 
     use super::*;
 
-    const SOUND_SPEED_M_S: f32 = 340.0;
+    const WAVELENGTH: NonZeroU16 = NonZeroU16::new(21760).unwrap();
     const MAX_INDICES: usize = EMISSION_MAX_INDICES as usize;
 
     #[rstest]
@@ -194,7 +207,7 @@ mod tests {
     fn a_built_raw_payload_passes_parse(#[case] size: usize, #[case] loop_behavior: LoopBehavior) {
         let built = ConfigPatternPayload::raw(
             PatternBank::B1,
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(NonZeroU16::new(10).unwrap()),
             size,
             loop_behavior,
         )
@@ -205,7 +218,7 @@ mod tests {
         assert_eq!(parsed.divider.get(), 10);
         assert_eq!(parsed.size.get() as usize, size);
         assert_eq!(parsed.num_foci, None);
-        assert_eq!(parsed.sound_speed.get(), 0);
+        assert_eq!(parsed.wavelength.get(), 0);
         assert_eq!(parsed.rep.get(), loop_behavior.rep());
     }
 
@@ -217,7 +230,7 @@ mod tests {
         assert_eq!(
             ConfigPatternPayload::raw(
                 PatternBank::B0,
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
                 size,
                 LoopBehavior::Infinite
             )
@@ -235,7 +248,7 @@ mod tests {
         assert_eq!(
             ConfigPatternPayload::raw(
                 PatternBank::B0,
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
                 1,
                 LoopBehavior::ONCE
             )
@@ -251,10 +264,10 @@ mod tests {
     fn a_built_foci_payload_passes_parse(#[case] size: usize, #[case] num_foci: u8) {
         let built = ConfigPatternPayload::foci(
             PatternBank::B1,
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(NonZeroU16::new(10).unwrap()),
             size,
             num_foci,
-            SOUND_SPEED_M_S,
+            WAVELENGTH,
             LoopBehavior::Finite(NonZeroU16::new(8).unwrap()),
         )
         .unwrap();
@@ -262,7 +275,7 @@ mod tests {
         assert_eq!(parsed.emission_type, EmissionType::Foci);
         assert_eq!(parsed.size.get() as usize, size);
         assert_eq!(parsed.num_foci.map(NonZeroU8::get), Some(num_foci));
-        assert_eq!(parsed.sound_speed.get(), 340 * 64);
+        assert_eq!(parsed.wavelength.get(), 21760);
         assert_eq!(parsed.rep.get(), 7);
     }
 
@@ -308,14 +321,52 @@ mod tests {
         assert_eq!(
             ConfigPatternPayload::foci(
                 PatternBank::B0,
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(NonZeroU16::new(10).unwrap()),
                 size,
                 num_foci,
-                SOUND_SPEED_M_S,
+                WAVELENGTH,
                 LoopBehavior::ONCE
             )
             .err(),
             Some(expected)
+        );
+    }
+
+    #[rstest]
+    #[case(1.0 / 2560.0, 1)]
+    #[case(0.5 / 2560.0, 1)]
+    #[case(8.5, 21760)]
+    #[case(65535.0 / 2560.0, u16::MAX)]
+    #[case(65535.4 / 2560.0, u16::MAX)]
+    fn a_wavelength_is_carried_in_units_of_one_2560th_mm(#[case] mm: f32, #[case] units: u16) {
+        assert_eq!(
+            ConfigPatternPayload::wavelength_from_mm(mm).map(NonZeroU16::get),
+            Ok(units)
+        );
+    }
+
+    #[rstest]
+    #[case(0.0)]
+    #[case(0.4 / 2560.0)]
+    #[case(-8.5)]
+    #[case(f32::NAN)]
+    fn a_wavelength_that_rounds_to_zero_is_rejected(#[case] mm: f32) {
+        assert_eq!(
+            ConfigPatternPayload::wavelength_from_mm(mm),
+            Err(PayloadBuildError::WavelengthZero)
+        );
+    }
+
+    #[rstest]
+    #[case(65536.0 / 2560.0)]
+    #[case(f32::INFINITY)]
+    fn a_wavelength_above_the_field_is_rejected(#[case] mm: f32) {
+        assert_eq!(
+            ConfigPatternPayload::wavelength_from_mm(mm),
+            Err(PayloadBuildError::WavelengthTooLarge {
+                mm,
+                max: 65535.0 / 2560.0,
+            })
         );
     }
 
@@ -325,18 +376,11 @@ mod tests {
     #[case(340.0, 21760)]
     #[case(65535.0 / 64.0, u16::MAX)]
     #[case(65535.4 / 64.0, u16::MAX)]
-    fn a_sound_speed_is_carried_in_units_of_one_64th_m_s(#[case] m_s: f32, #[case] units: u16) {
-        let built = ConfigPatternPayload::foci(
-            PatternBank::B0,
-            SamplingConfig::FREQ_4K,
-            2,
-            1,
-            m_s,
-            LoopBehavior::ONCE,
-        )
-        .unwrap();
-        assert_eq!(built.sound_speed.get(), units);
-        assert!(ConfigPatternPayload::parse(built.as_bytes()).is_ok());
+    fn a_sound_speed_is_carried_as_the_40_khz_wavelength(#[case] m_s: f32, #[case] units: u16) {
+        assert_eq!(
+            ConfigPatternPayload::wavelength_from_sound_speed_at_40khz(m_s).map(NonZeroU16::get),
+            Ok(units)
+        );
     }
 
     #[rstest]
@@ -346,16 +390,8 @@ mod tests {
     #[case(f32::NAN)]
     fn a_sound_speed_that_rounds_to_zero_is_rejected(#[case] m_s: f32) {
         assert_eq!(
-            ConfigPatternPayload::foci(
-                PatternBank::B0,
-                SamplingConfig::FREQ_4K,
-                2,
-                1,
-                m_s,
-                LoopBehavior::ONCE
-            )
-            .err(),
-            Some(PayloadBuildError::SoundSpeedZero)
+            ConfigPatternPayload::wavelength_from_sound_speed_at_40khz(m_s),
+            Err(PayloadBuildError::SoundSpeedZero)
         );
     }
 
@@ -364,16 +400,8 @@ mod tests {
     #[case(f32::INFINITY)]
     fn a_sound_speed_above_the_field_is_rejected(#[case] m_s: f32) {
         assert_eq!(
-            ConfigPatternPayload::foci(
-                PatternBank::B0,
-                SamplingConfig::FREQ_4K,
-                2,
-                1,
-                m_s,
-                LoopBehavior::ONCE
-            )
-            .err(),
-            Some(PayloadBuildError::SoundSpeedTooLarge {
+            ConfigPatternPayload::wavelength_from_sound_speed_at_40khz(m_s),
+            Err(PayloadBuildError::SoundSpeedTooLarge {
                 m_s,
                 max: 65535.0 / 64.0,
             })

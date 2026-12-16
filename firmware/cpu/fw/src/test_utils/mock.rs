@@ -10,17 +10,17 @@ use zerocopy::{Immutable, IntoBytes};
 use crate::app::Cpu;
 use crate::fpga::PWE_TABLE_SIZE;
 use crate::fpga_params::{
-    ADDR_CTL_FLAG, ADDR_FLASH_ADDR_0, ADDR_FLASH_ADDR_1, ADDR_FLASH_CMD, ADDR_FLASH_LEN_0,
-    ADDR_FLASH_LEN_1, ADDR_FLASH_RESULT_0, ADDR_FLASH_RESULT_1, ADDR_FLASH_STATUS,
-    ADDR_FLASH_USR_ACCESS_0, ADDR_FLASH_USR_ACCESS_1, ADDR_FUNCTION_BITS, ADDR_MOD_FREQ_DIV0,
-    ADDR_MOD_MEM_WR_BANK, ADDR_MOD_MEM_WR_PAGE, ADDR_MOD_REP0, ADDR_MOD_REQ_RD_BANK,
-    ADDR_MOD_TRANSITION_MODE, ADDR_PATTERN_FREQ_DIV0, ADDR_PATTERN_MEM_WR_BANK,
-    ADDR_PATTERN_MEM_WR_PAGE, ADDR_PATTERN_REP0, ADDR_PATTERN_REQ_RD_BANK,
-    ADDR_PATTERN_TRANSITION_MODE, ADDR_SILENCER_COMPLETION_STEPS_PHASE, ADDR_SILENCER_FLAG,
-    ADDR_SILENCER_SET_RESULT, ADDR_SYNC_PS_CTL, ADDR_SYNC_PS_KF, ADDR_SYNC_PS_KI, ADDR_SYNC_PS_KP,
-    ADDR_SYNC_PS_STATS_CTL, ADDR_WATCHDOG_KICK, ADDR_WATCHDOG_RELEASE, ADDR_WATCHDOG_STATE,
-    ADDR_WATCHDOG_TIMEOUT, BramSelect, CtlFlags, FLASH_BUF_BYTES, FlashErr, FlashOp, FunctionBits,
-    NUM_BANKS, SET_RESULT_TRANSITION_INVALID_BIT,
+    ADDR_CLK_CTL, ADDR_CLK_CYCLE_TICKS, ADDR_CLK_STATUS, ADDR_CTL_FLAG, ADDR_FLASH_ADDR_0,
+    ADDR_FLASH_ADDR_1, ADDR_FLASH_CMD, ADDR_FLASH_LEN_0, ADDR_FLASH_LEN_1, ADDR_FLASH_RESULT_0,
+    ADDR_FLASH_RESULT_1, ADDR_FLASH_STATUS, ADDR_FLASH_USR_ACCESS_0, ADDR_FLASH_USR_ACCESS_1,
+    ADDR_FUNCTION_BITS, ADDR_MOD_FREQ_DIV0, ADDR_MOD_MEM_WR_BANK, ADDR_MOD_MEM_WR_PAGE,
+    ADDR_MOD_REP0, ADDR_MOD_REQ_RD_BANK, ADDR_MOD_TRANSITION_MODE, ADDR_PATTERN_FREQ_DIV0,
+    ADDR_PATTERN_MEM_WR_BANK, ADDR_PATTERN_MEM_WR_PAGE, ADDR_PATTERN_REP0,
+    ADDR_PATTERN_REQ_RD_BANK, ADDR_PATTERN_TRANSITION_MODE, ADDR_SILENCER_COMPLETION_STEPS_PHASE,
+    ADDR_SILENCER_FLAG, ADDR_SILENCER_SET_RESULT, ADDR_SYNC_PS_CTL, ADDR_SYNC_PS_KF,
+    ADDR_SYNC_PS_KI, ADDR_SYNC_PS_KP, ADDR_SYNC_PS_STATS_CTL, ADDR_WATCHDOG_KICK,
+    ADDR_WATCHDOG_RELEASE, ADDR_WATCHDOG_STATE, ADDR_WATCHDOG_TIMEOUT, BramSelect, CtlFlags,
+    FLASH_BUF_BYTES, FlashErr, FlashOp, FunctionBits, NUM_BANKS, SET_RESULT_TRANSITION_INVALID_BIT,
 };
 use crate::port::{FlashError, Port};
 use crate::proto::{
@@ -57,6 +57,13 @@ pub(crate) enum WatchdogEvent {
     Kick,
     Timeout(u16),
     Release,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ClkEvent {
+    Write(u16, u16),
+    Barrier,
+    Start,
 }
 
 pub(crate) struct MockPort {
@@ -113,6 +120,9 @@ pub(crate) struct MockPort {
     pub sync_ps_gains: [Option<u16>; 3],
     pub sync_ps_stats_ctl_writes: Vec<u16>,
     pub sync_ps_regs: [u16; 256],
+    pub clk_regs: [u16; 256],
+    pub clk_log: Vec<ClkEvent>,
+    pub clk_stuck_busy: bool,
     isr_frame: Option<(Rc<Cpu>, u8)>,
     pub isr_seen_reply: Option<Reply>,
 }
@@ -121,7 +131,8 @@ impl MockPort {
     pub(crate) fn new() -> Self {
         let mut ctl = Box::new([0; 256]);
         ctl[ADDR_FUNCTION_BITS as usize] = u16::from(
-            (FunctionBits::STRICT_SILENCER_GUARD
+            (FunctionBits::DYNAMIC_FREQ
+                | FunctionBits::STRICT_SILENCER_GUARD
                 | FunctionBits::CPU_WATCHDOG
                 | FunctionBits::SYNC_PHASE_LOCK)
                 .bits(),
@@ -180,6 +191,13 @@ impl MockPort {
             sync_ps_gains: [None; 3],
             sync_ps_stats_ctl_writes: Vec::new(),
             sync_ps_regs: [0; 256],
+            clk_regs: {
+                let mut regs = [0; 256];
+                regs[usize::from(ADDR_CLK_CYCLE_TICKS)] = 20480;
+                regs
+            },
+            clk_log: Vec::new(),
+            clk_stuck_busy: false,
             isr_frame: None,
             isr_seen_reply: None,
         }
@@ -272,6 +290,13 @@ impl MockPort {
             {
                 self.sync_ps_gains[usize::from(addr & 0xFF) - usize::from(ADDR_SYNC_PS_KP)] =
                     Some(value);
+            }
+            Some(BramSelect::Clk) if addr & 0xFF == ADDR_CLK_CTL => {
+                self.clk_log.push(ClkEvent::Start);
+            }
+            Some(BramSelect::Clk) => {
+                self.clk_regs[usize::from(addr & 0xFF)] = value;
+                self.clk_log.push(ClkEvent::Write(addr & 0xFF, value));
             }
             Some(
                 BramSelect::FlashBuf | BramSelect::SyncPs | BramSelect::Mod | BramSelect::Emission,
@@ -428,6 +453,13 @@ impl Port for MockPort {
         if select == BramSelect::SyncPs.as_u8() {
             return self.sync_ps_regs[usize::from(addr & 0xFF)];
         }
+        if select == BramSelect::Clk.as_u8() {
+            return match addr & 0xFF {
+                ADDR_CLK_STATUS if self.clk_stuck_busy => 0b11,
+                ADDR_CLK_STATUS => 0b10,
+                reg => self.clk_regs[usize::from(reg)],
+            };
+        }
         if select == BramSelect::Flash.as_u8() {
             if addr & 0xFF == ADDR_FLASH_STATUS {
                 self.fpga_flash_status_reads += 1;
@@ -444,6 +476,9 @@ impl Port for MockPort {
 
     fn memory_barrier(&mut self) {
         self.barriers += 1;
+        if matches!(self.clk_log.last(), Some(ClkEvent::Write(..))) {
+            self.clk_log.push(ClkEvent::Barrier);
+        }
         self.fpga_flash_target_unflushed = false;
     }
 

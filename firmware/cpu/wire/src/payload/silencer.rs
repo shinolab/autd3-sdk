@@ -6,19 +6,24 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::{PayloadBuildError, try_read_exact};
 use crate::Error;
-use crate::fpga_params::{SilencerFlags, ULTRASOUND_FREQ_HZ};
+use crate::fpga_params::SilencerFlags;
+use crate::value::UltrasoundFreq;
 
 pub const SILENCER_DEFAULT_UPDATE_RATE: u16 = 256;
 pub const SILENCER_DEFAULT_COMPLETION_STEPS_INTENSITY: u16 = 10;
 pub const SILENCER_DEFAULT_COMPLETION_STEPS_PHASE: u16 = 40;
 
-fn completion_steps(time: Duration) -> Result<NonZeroU16, PayloadBuildError> {
-    const NANOS_PER_SEC: u128 = 1_000_000_000;
-    let scaled = time.as_nanos() * u128::from(ULTRASOUND_FREQ_HZ);
-    if !scaled.is_multiple_of(NANOS_PER_SEC) {
+fn completion_steps(
+    time: Duration,
+    ultrasound_freq: UltrasoundFreq,
+) -> Result<NonZeroU16, PayloadBuildError> {
+    let k = u128::from(ultrasound_freq.ticks_per_ms());
+    let nanos = time.as_nanos();
+    let steps = (nanos * k + 256_000_000) / 512_000_000;
+    if (steps * 512_000_000 + k / 2) / k != nanos {
         return Err(PayloadBuildError::SilencerCompletionTimeNotMultiple(time));
     }
-    u16::try_from(scaled / NANOS_PER_SEC)
+    u16::try_from(steps)
         .ok()
         .and_then(NonZeroU16::new)
         .ok_or(PayloadBuildError::SilencerCompletionTimeOutOfRange(time))
@@ -59,10 +64,11 @@ impl SilencerPayload {
         intensity: Duration,
         phase: Duration,
         strict_mode: bool,
+        ultrasound_freq: UltrasoundFreq,
     ) -> Result<Self, PayloadBuildError> {
         Ok(Self::fixed_completion_steps(
-            completion_steps(intensity)?,
-            completion_steps(phase)?,
+            completion_steps(intensity, ultrasound_freq)?,
+            completion_steps(phase, ultrasound_freq)?,
             strict_mode,
         ))
     }
@@ -164,6 +170,7 @@ mod tests {
     }
 
     const PERIOD: Duration = Duration::from_micros(25);
+    const F40K: UltrasoundFreq = UltrasoundFreq::DEFAULT;
 
     #[rstest]
     #[case(PERIOD, 1)]
@@ -173,7 +180,7 @@ mod tests {
         #[case] time: Duration,
         #[case] steps: u16,
     ) {
-        let built = SilencerPayload::fixed_completion_time(time, PERIOD * 2, true).unwrap();
+        let built = SilencerPayload::fixed_completion_time(time, PERIOD * 2, true, F40K).unwrap();
         assert_eq!(built.completion_steps_intensity.get(), steps);
         assert_eq!(built.completion_steps_phase.get(), 2);
         assert!(SilencerPayload::parse(built.as_bytes()).is_ok());
@@ -182,13 +189,14 @@ mod tests {
     #[rstest]
     #[case(Duration::from_micros(26))]
     #[case(Duration::from_nanos(1))]
+    #[case(PERIOD * 65536 + Duration::from_nanos(1))]
     fn a_completion_time_off_the_ultrasound_period_is_rejected(#[case] time: Duration) {
         assert_eq!(
-            SilencerPayload::fixed_completion_time(time, PERIOD, true).err(),
+            SilencerPayload::fixed_completion_time(time, PERIOD, true, F40K).err(),
             Some(PayloadBuildError::SilencerCompletionTimeNotMultiple(time))
         );
         assert_eq!(
-            SilencerPayload::fixed_completion_time(PERIOD, time, true).err(),
+            SilencerPayload::fixed_completion_time(PERIOD, time, true, F40K).err(),
             Some(PayloadBuildError::SilencerCompletionTimeNotMultiple(time))
         );
     }
@@ -198,12 +206,32 @@ mod tests {
     #[case(PERIOD * 65536)]
     fn a_completion_time_outside_the_field_is_rejected(#[case] time: Duration) {
         assert_eq!(
-            SilencerPayload::fixed_completion_time(time, PERIOD, true).err(),
+            SilencerPayload::fixed_completion_time(time, PERIOD, true, F40K).err(),
             Some(PayloadBuildError::SilencerCompletionTimeOutOfRange(time))
         );
         assert_eq!(
-            SilencerPayload::fixed_completion_time(PERIOD, time, true).err(),
+            SilencerPayload::fixed_completion_time(PERIOD, time, true, F40K).err(),
             Some(PayloadBuildError::SilencerCompletionTimeOutOfRange(time))
+        );
+    }
+
+    #[test]
+    fn a_completion_time_at_another_frequency_is_rounded_periods() {
+        let f = UltrasoundFreq::from_ticks_per_ms(20278).unwrap();
+        let built =
+            SilencerPayload::fixed_completion_time(f.periods(10), f.periods(40), true, f).unwrap();
+        assert_eq!(built.completion_steps(), (10, 40));
+        assert_eq!(
+            SilencerPayload::fixed_completion_time(PERIOD * 10, f.period(), true, f).err(),
+            Some(PayloadBuildError::SilencerCompletionTimeNotMultiple(
+                PERIOD * 10
+            ))
+        );
+        assert_eq!(
+            SilencerPayload::fixed_completion_time(f.period() * 40, f.period(), true, f).err(),
+            Some(PayloadBuildError::SilencerCompletionTimeNotMultiple(
+                f.period() * 40
+            ))
         );
     }
 }

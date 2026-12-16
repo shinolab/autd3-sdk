@@ -8,6 +8,7 @@ mod pulse_width;
 pub use autd3_cpu_wire::value::Focus;
 pub use autd3_cpu_wire::value::{
     GpioIn, GpioOut, LoopBehavior, SamplingConfig, SamplingConfigError, SysTime, TransitionMode,
+    UltrasoundFreq, UltrasoundFreqError,
 };
 pub use autd3_cpu_wire::{ModulationBank, PatternBank};
 pub use control_point::{ControlPoint, ControlPoints};

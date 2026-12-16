@@ -35,12 +35,10 @@ pub(crate) fn activate_bank<P: Port>(
     mode: TransitionModeKind,
     value: u64,
 ) -> Result<(), Error> {
+    let value = transition_register_value(port, mode, value);
     let mut ctl = fpga::controller(port);
     ctl.write(regs.transition_mode, mode as u16);
-    ctl.write_u64(
-        regs.transition_value,
-        transition_register_value(mode, value),
-    );
+    ctl.write_u64(regs.transition_value, value);
     ctl.write(regs.req_rd_bank, u16::from(bank));
     ctl.set_and_wait_update(regs.set_flag, fpga::FPGA_WAIT_UPDATE_MAX_POLLS)
 }

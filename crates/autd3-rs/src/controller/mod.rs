@@ -12,8 +12,8 @@ use core::mem::DropGuard;
 use core::sync::atomic::{AtomicU16, Ordering};
 
 use autd3_cpu_wire::payload::{
-    FirmwareInfo, ReadSyncPsStatsPayload, ReadTdcPayload, SyncPsStats, TDC_CHUNK_SAMPLES,
-    TDC_SAMPLES, TdcChunk,
+    FirmwareInfo, ReadSyncPsStatsPayload, ReadTdcPayload, SetUltrasoundFreqPayload, SyncPsStats,
+    TDC_CHUNK_SAMPLES, TDC_SAMPLES, TdcChunk,
 };
 use autd3_cpu_wire::udp::{Flags, Kind};
 use autd3_cpu_wire::update::RunningImage;
@@ -35,7 +35,7 @@ use crate::transport::Transport;
 use crate::udp::{Channel, DeviceReply, UdpError};
 #[cfg(feature = "std")]
 use crate::udp::{TokioUdpTransport, TransportOption};
-use crate::value::SysTime;
+use crate::value::{SysTime, UltrasoundFreq};
 
 use device_clock::DeviceClock;
 
@@ -44,6 +44,8 @@ const GRANDMASTER_UNIT_ID: usize = 0;
 #[cfg(feature = "std")]
 pub struct Controller<T: Transport = TokioUdpTransport, const N: usize = 32> {
     geometry: Geometry,
+    #[cfg(feature = "dynamic-freq")]
+    ultrasound_freq: UltrasoundFreq,
     channel: Channel<T>,
     last_msg_id: AtomicU16,
     device_clock: Lock<DeviceClock<T>>,
@@ -53,6 +55,8 @@ pub struct Controller<T: Transport = TokioUdpTransport, const N: usize = 32> {
 #[cfg(not(feature = "std"))]
 pub struct Controller<T: Transport, const N: usize> {
     geometry: Geometry,
+    #[cfg(feature = "dynamic-freq")]
+    ultrasound_freq: UltrasoundFreq,
     channel: Channel<T>,
     last_msg_id: AtomicU16,
     device_clock: Lock<DeviceClock<T>>,
@@ -63,7 +67,11 @@ pub struct Controller<T: Transport, const N: usize> {
 impl Controller<TokioUdpTransport> {
     pub async fn open(geometry: &Geometry, option: &TransportOption) -> Result<Self, Error> {
         let transport = open::open_udp(option, geometry.num_devices()).await?;
-        Self::open_with(geometry, transport, option.sync_on_open).await
+        #[cfg(feature = "dynamic-freq")]
+        let ultrasound_freq = option.ultrasound_freq;
+        #[cfg(not(feature = "dynamic-freq"))]
+        let ultrasound_freq = UltrasoundFreq::DEFAULT;
+        Self::open_at(geometry, transport, option.sync_on_open, ultrasound_freq).await
     }
 }
 
@@ -72,6 +80,18 @@ impl<T: Transport, const N: usize> Controller<T, N> {
         geometry: &Geometry,
         transport: T,
         sync_on_open: bool,
+        #[cfg(feature = "dynamic-freq")] ultrasound_freq: UltrasoundFreq,
+    ) -> Result<Self, Error> {
+        #[cfg(not(feature = "dynamic-freq"))]
+        let ultrasound_freq = UltrasoundFreq::DEFAULT;
+        Self::open_at(geometry, transport, sync_on_open, ultrasound_freq).await
+    }
+
+    async fn open_at(
+        geometry: &Geometry,
+        transport: T,
+        sync_on_open: bool,
+        ultrasound_freq: UltrasoundFreq,
     ) -> Result<Self, Error> {
         let () = Response::<N>::CAPACITY_FITS;
         let mut device_clock = DeviceClock::default();
@@ -83,14 +103,49 @@ impl<T: Transport, const N: usize> Controller<T, N> {
             &mut device_clock,
         )
         .await?;
-        tracing::info!(num_devices = geometry.num_devices(), "controller opened");
-        Ok(Self {
+        let controller = Self {
             geometry: geometry.clone(),
+            #[cfg(feature = "dynamic-freq")]
+            ultrasound_freq,
             channel,
             last_msg_id: AtomicU16::new(0),
             device_clock: Lock::new(device_clock),
             frames_awaiting_reply: Lock::new(vec![VecDeque::new(); geometry.num_devices()]),
+        };
+        let response = alloc::boxed::Box::pin(async {
+            let mut datagram = [Datagram::no_payload(Cmd::SetUltrasoundFreq)];
+            encode_header_only(
+                &mut datagram[0],
+                Cmd::SetUltrasoundFreq,
+                &SetUltrasoundFreqPayload::encode(ultrasound_freq),
+            );
+            controller
+                .send_and_collect(Frame::new(Distribution::Broadcast, &datagram))
+                .await
         })
+        .await?;
+        if let Some(reply) = response.replies().iter().find(|reply| {
+            let unknown_cmd_at_default = ultrasound_freq == UltrasoundFreq::DEFAULT
+                && reply.status == DeviceErrorCode::UnknownCmd.as_u8();
+            reply.status != DeviceErrorCode::None.as_u8() && !unknown_cmd_at_default
+        }) {
+            return Err(Error::DeviceError {
+                device: reply.device,
+                code: reply.status,
+            });
+        }
+        tracing::info!(
+            num_devices = geometry.num_devices(),
+            ticks_per_ms = ultrasound_freq.ticks_per_ms(),
+            "controller opened"
+        );
+        Ok(controller)
+    }
+
+    #[cfg(feature = "dynamic-freq")]
+    #[must_use]
+    pub const fn ultrasound_freq(&self) -> UltrasoundFreq {
+        self.ultrasound_freq
     }
 
     #[must_use]
@@ -421,6 +476,10 @@ pub(crate) mod tests {
             loop {
                 let (_, host) = device.recv_from(&mut buf).await.unwrap();
                 let (header, _) = Header::read_from_prefix(&buf).unwrap();
+                if header.kind == Kind::Frame.as_u8() {
+                    reply(&device, host, header.msg_id.get(), 0, Flags::ASSIGNED, &[]).await;
+                    continue;
+                }
                 let reply = [
                     header.as_bytes(),
                     &[Status::Ok.as_u8()],
@@ -684,6 +743,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn discarding_unread_replies_observes_the_grandmaster_time() {
         let (controller, device) = open_controller().await;
+        controller.discard_unread_replies().unwrap();
         let msg_id = controller.send_heartbeat().await.unwrap();
         let (_, host) = next_request(&device).await;
         let head = FrameReply {

@@ -19,8 +19,8 @@ pub(crate) fn handle<P: Port>(port: &mut P, payload: &[u8]) -> Result<(), Error>
 mod tests {
     use crate::fpga::TransitionModeKind;
     use crate::fpga_params::{
-        ADDR_PATTERN_REQ_RD_BANK, ADDR_PATTERN_TRANSITION_MODE, ADDR_PATTERN_TRANSITION_VALUE_0,
-        CtlFlags, EMISSION_MAX_INDICES, EmissionType,
+        ADDR_CLK_CYCLE_TICKS, ADDR_PATTERN_REQ_RD_BANK, ADDR_PATTERN_TRANSITION_MODE,
+        ADDR_PATTERN_TRANSITION_VALUE_0, CtlFlags, EMISSION_MAX_INDICES, EmissionType,
     };
     use crate::proto::Error;
     use crate::test_utils::builders::{activate_pattern_bank, config_pattern_rep, invalid_bank};
@@ -69,9 +69,21 @@ mod tests {
             h.ctl(ADDR_PATTERN_TRANSITION_MODE),
             TransitionModeKind::SysTime as u16
         );
-        assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0), 0x26C0);
+        assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0), 0x26F3);
         assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0 + 1), 0x77B8);
         assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0 + 2), 0xF719);
+        assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0 + 3), 0x0005);
+
+        h.port.clk_regs[usize::from(ADDR_CLK_CYCLE_TICKS)] = 20278;
+        h.deliver(&activate_pattern_bank(
+            0,
+            TransitionModeKind::SysTime,
+            0x0123_4567_89AB_CDEF,
+        ));
+        assert_eq!(h.status(), Error::None);
+        assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0), 0x0F91);
+        assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0 + 1), 0x8A9D);
+        assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0 + 2), 0xE809);
         assert_eq!(h.ctl(ADDR_PATTERN_TRANSITION_VALUE_0 + 3), 0x0005);
     }
 

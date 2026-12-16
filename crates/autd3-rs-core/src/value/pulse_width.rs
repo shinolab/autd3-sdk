@@ -2,8 +2,7 @@
 
 use thiserror::Error;
 
-pub const PULSE_WIDTH_PERIOD: u16 =
-    (crate::params::FPGA_CLK_FREQ_HZ / crate::params::ULTRASOUND_FREQ_HZ) as u16;
+pub const PULSE_WIDTH_PERIOD: u16 = 512;
 
 #[derive(Clone, Debug, PartialEq, Error)]
 #[non_exhaustive]

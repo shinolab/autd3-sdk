@@ -68,4 +68,18 @@ package settings;
         logic [7-1:0] ADDR;
         logic [16-1:0] DATA;
     } sync_tdc_status_t;
+
+    typedef struct packed {
+        logic [11-1:0] AWADDR;
+        logic AWVALID;
+        logic [32-1:0] WDATA;
+        logic WVALID;
+        logic BREADY;
+    } clk_axi_req_t;
+
+    typedef struct packed {
+        logic AWREADY;
+        logic WREADY;
+        logic BVALID;
+    } clk_axi_resp_t;
 endpackage

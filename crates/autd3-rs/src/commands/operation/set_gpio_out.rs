@@ -59,9 +59,9 @@ mod tests {
     }
 
     #[test]
-    fn sys_time_eq_encodes_scaled_fpga_value() {
+    fn sys_time_eq_encodes_device_time_in_microseconds() {
         let ec_time_ns = 0x0123_4567_89AB_CDEFu64;
-        let expected = ((ec_time_ns / 3125) << 6) >> 9;
+        let expected = ec_time_ns / 1000;
         let (_, out) = encode(&SetGpioOut {
             outputs: [
                 GpioOut::Off,

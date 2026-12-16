@@ -117,7 +117,7 @@ mod tests {
     fn pattern_stm_expands_per_index_then_config_activate() {
         let (phases, intensities) = make_patterns(3);
         let stm = PatternStm::new(
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
             &phases,
             &intensities,
             PatternStmOption::default(),
@@ -157,7 +157,7 @@ mod tests {
         let datagrams = build(
             1,
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 &phases,
                 Intensity(0x80),
                 PatternStmOption::default(),
@@ -213,7 +213,7 @@ mod tests {
         let datagrams = build(
             1,
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 &phases,
                 &shared,
                 PatternStmOption::default(),
@@ -238,7 +238,7 @@ mod tests {
         let result = build(
             1,
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 &phases,
                 &intensities,
                 PatternStmOption::default(),
@@ -253,13 +253,13 @@ mod tests {
         let (phases, intensities) = make_patterns(EMISSION_MAX_INDICES + 1);
         for stm in [
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 &phases,
                 &intensities,
                 PatternStmOption::default(),
             ),
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 &phases,
                 Intensity::MAX,
                 PatternStmOption::default(),
@@ -298,7 +298,7 @@ mod tests {
         let result = build(
             1,
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 &phases,
                 &intensities,
                 PatternStmOption::default(),
@@ -317,7 +317,7 @@ mod tests {
     fn pattern_stm_bits4_packs_eleven_indices_per_frame() {
         let (patterns, _) = make_patterns(12);
         let stm = PatternStm::new(
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
             &patterns,
             Intensity::MAX,
             PatternStmOption {
@@ -355,7 +355,7 @@ mod tests {
             let datagrams = build(
                 1,
                 PatternStm::new(
-                    SamplingConfig::FREQ_4K,
+                    SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                     &patterns,
                     intensities,
                     PatternStmOption::default(),
@@ -367,7 +367,7 @@ mod tests {
             let result = build(
                 1,
                 PatternStm::new(
-                    SamplingConfig::FREQ_4K,
+                    SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                     &patterns,
                     intensities,
                     PatternStmOption {
@@ -396,7 +396,7 @@ mod tests {
 
         let (patterns, intensities) = make_patterns(3);
         let stm = PatternStm::new(
-            SamplingConfig::FREQ_4K,
+            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
             &patterns,
             &intensities,
             PatternStmOption {
@@ -423,7 +423,7 @@ mod tests {
         let datagrams = build(
             1,
             PatternStm::new(
-                SamplingConfig::FREQ_4K,
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
                 phases,
                 intensities,
                 PatternStmOption {

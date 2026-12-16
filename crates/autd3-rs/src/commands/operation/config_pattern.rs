@@ -1,5 +1,8 @@
 use autd3_cpu_wire::payload::ConfigPatternPayload;
 
+#[cfg(feature = "dynamic-freq")]
+use crate::Length;
+#[cfg(not(feature = "dynamic-freq"))]
 use crate::Velocity;
 use crate::datagram::Datagram;
 use crate::error::Error;
@@ -23,7 +26,10 @@ pub struct ConfigFociStm {
     pub config: SamplingConfig,
     pub size: usize,
     pub num_foci: u8,
+    #[cfg(not(feature = "dynamic-freq"))]
     pub sound_speed: Velocity,
+    #[cfg(feature = "dynamic-freq")]
+    pub wavelength: Length,
     pub loop_behavior: LoopBehavior,
 }
 
@@ -50,12 +56,17 @@ impl Operation for ConfigFociStm {
     }
 
     fn encode(&self, _device: &Device, out: &mut Datagram) -> Result<(), Error> {
+        #[cfg(not(feature = "dynamic-freq"))]
+        let wavelength =
+            ConfigPatternPayload::wavelength_from_sound_speed_at_40khz(self.sound_speed.m_s())?;
+        #[cfg(feature = "dynamic-freq")]
+        let wavelength = ConfigPatternPayload::wavelength_from_mm(self.wavelength.mm())?;
         let payload = ConfigPatternPayload::foci(
             self.bank,
             self.config,
             self.size,
             self.num_foci,
-            self.sound_speed.m_s(),
+            wavelength,
             self.loop_behavior,
         )?;
         encode_header_only(out, Cmd::ConfigPattern, &payload);
@@ -94,6 +105,7 @@ mod tests {
         assert_eq!(&payload[11..13], &7u16.to_le_bytes());
     }
 
+    #[cfg(not(feature = "dynamic-freq"))]
     #[test]
     fn config_foci_stm_lays_out_foci_fields() {
         let (encoded, payload) = encode(&ConfigFociStm {
@@ -112,6 +124,28 @@ mod tests {
         assert_eq!(&payload[4..8], &8192u32.to_le_bytes());
         assert_eq!(payload[8], 8);
         assert_eq!(&payload[9..11], &21760u16.to_le_bytes(), "340 m/s * 64");
+        assert_eq!(&payload[11..13], &0xFFFFu16.to_le_bytes(), "infinite rep");
+    }
+
+    #[cfg(feature = "dynamic-freq")]
+    #[test]
+    fn config_foci_stm_lays_out_foci_fields() {
+        let (encoded, payload) = encode(&ConfigFociStm {
+            bank: PatternBank::B1,
+            config: SamplingConfig::new(NonZeroU16::MIN),
+            size: 8192,
+            num_foci: 8,
+            wavelength: Length::from_mm(8.5),
+            loop_behavior: LoopBehavior::Infinite,
+        })
+        .unwrap();
+
+        assert_eq!(encoded, ENCODED);
+        assert_eq!(payload[0], 1);
+        assert_eq!(payload[1], 0, "Foci wire value");
+        assert_eq!(&payload[4..8], &8192u32.to_le_bytes());
+        assert_eq!(payload[8], 8);
+        assert_eq!(&payload[9..11], &21760u16.to_le_bytes(), "8.5 mm * 2560");
         assert_eq!(&payload[11..13], &0xFFFFu16.to_le_bytes(), "infinite rep");
     }
 
@@ -152,6 +186,7 @@ mod tests {
         assert_eq!(encode(&raw(2, finite)).unwrap().0, ENCODED);
     }
 
+    #[cfg(not(feature = "dynamic-freq"))]
     #[test]
     fn config_foci_stm_rejects_invalid_fields() {
         let foci = |size: usize, num_foci: u8, sound_speed: Velocity| ConfigFociStm {
@@ -198,6 +233,57 @@ mod tests {
                     )))
                 ),
                 "{too_fast} m/s must not saturate silently"
+            );
+        }
+    }
+
+    #[cfg(feature = "dynamic-freq")]
+    #[test]
+    fn config_foci_stm_rejects_invalid_fields() {
+        let foci = |size: usize, num_foci: u8, wavelength: Length| ConfigFociStm {
+            bank: PatternBank::B0,
+            config: SamplingConfig::new(NonZeroU16::MIN),
+            size,
+            num_foci,
+            wavelength,
+            loop_behavior: LoopBehavior::Infinite,
+        };
+        let v = Length::from_mm(8.5);
+        assert!(
+            matches!(encode(&foci(1, 1, v)), Err(Error::InvalidPayload(_))),
+            "a single-sample STM never advances its index"
+        );
+        assert!(matches!(
+            encode(&foci(2, 0, v)),
+            Err(Error::InvalidPayload(_))
+        ));
+        assert!(matches!(
+            encode(&foci(2, NUM_FOCI_MAX + 1, v)),
+            Err(Error::InvalidPayload(_))
+        ));
+        assert!(matches!(
+            encode(&foci(MAX_FOCI_TOTAL / 8 + 1, 8, v)),
+            Err(Error::InvalidPayload(_))
+        ));
+        assert!(matches!(
+            encode(&foci(2, 1, Length::from_mm(0.0))),
+            Err(Error::InvalidPayload(_))
+        ));
+        assert_eq!(encode(&foci(MAX_FOCI_TOTAL / 8, 8, v)).unwrap().0, ENCODED);
+        assert_eq!(
+            encode(&foci(2, 1, Length::from_mm(25.5))).unwrap().0,
+            ENCODED,
+            "25.5 mm * 2560 still fits 16 bits"
+        );
+        for too_long in [25.6, 40.0, f32::INFINITY] {
+            assert!(
+                matches!(
+                    encode(&foci(2, 1, Length::from_mm(too_long))),
+                    Err(Error::InvalidPayload(PayloadError::Build(
+                        PayloadBuildError::WavelengthTooLarge { .. }
+                    )))
+                ),
+                "{too_long} mm must not saturate silently"
             );
         }
     }

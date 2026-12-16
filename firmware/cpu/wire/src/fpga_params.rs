@@ -8,7 +8,6 @@ pub const EMISSION_MAX_INDICES: u32 = 1024;
 pub const EMISSION_SLOT_WORDS: usize = 256;
 pub const FOCUS_WORDS: usize = 4;
 pub const NUM_FOCI_MAX: u8 = 8;
-pub const ULTRASOUND_FREQ_HZ: u32 = 40000;
 pub const REP_INFINITE: u16 = 0xFFFF;
 pub const FLASH_WRITABLE_BASE: u32 = 0x80_0000;
 pub const FLASH_END: u32 = 0x100_0000;
@@ -95,5 +94,3 @@ pub const PWE_TABLE_SIZE: usize = 256;
 
 pub const FOCUS_TR_X_MAX: i32 = 6909;
 pub const FOCUS_TR_Y_MAX: i32 = 5283;
-
-pub const FPGA_CLK_FREQ_HZ: u32 = 20_480_000;

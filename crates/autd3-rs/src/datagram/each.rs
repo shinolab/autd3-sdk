@@ -53,7 +53,7 @@ mod tests {
                     } else {
                         ModulationBank::B1
                     },
-                    config: SamplingConfig::FREQ_40K,
+                    config: SamplingConfig::new(core::num::NonZeroU16::MIN),
                     size: 2,
                     loop_behavior: LoopBehavior::Infinite,
                 })
@@ -73,7 +73,7 @@ mod tests {
     fn each_waits_when_any_assigned_operation_waits() {
         let config = ConfigModulation {
             bank: ModulationBank::B0,
-            config: SamplingConfig::FREQ_40K,
+            config: SamplingConfig::new(core::num::NonZeroU16::MIN),
             size: 2,
             loop_behavior: LoopBehavior::Infinite,
         };
@@ -173,7 +173,12 @@ mod tests {
     #[test]
     fn each_lines_up_the_frames_of_multi_frame_commands_and_pads_the_shorter_with_nop() {
         let data = [0x5Au8; 4];
-        let modulation = || Modulation::new(SamplingConfig::FREQ_4K, &data);
+        let modulation = || {
+            Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data,
+            )
+        };
         let alone = build(3, modulation()).unwrap();
         let frames = build(
             3,
@@ -216,7 +221,13 @@ mod tests {
         let points: Vec<_> = (0..4)
             .map(|i| ControlPoints::from(Point3::new(i as f32, 0.0, 150.0)))
             .collect();
-        let stm = || FociStm::new(SamplingConfig::FREQ_4K, &points, FociStmOption::default());
+        let stm = || {
+            FociStm::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &points,
+                FociStmOption::default(),
+            )
+        };
         let geometry = test_geometry(3);
         let alone = Frames::encode(&geometry, stm()).unwrap();
         let frames =
@@ -243,16 +254,27 @@ mod tests {
             (
                 Marker(9),
                 each(|device| {
-                    (device.idx() == 1).then(|| Modulation::new(SamplingConfig::FREQ_4K, &data))
+                    (device.idx() == 1).then(|| {
+                        Modulation::new(
+                            SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                            &data,
+                        )
+                    })
                 }),
                 Marker(8),
             ),
         )
         .unwrap();
 
-        let modulation_frames = build(1, Modulation::new(SamplingConfig::FREQ_4K, &data))
-            .unwrap()
-            .len();
+        let modulation_frames = build(
+            1,
+            Modulation::new(
+                SamplingConfig::new(core::num::NonZeroU16::new(10).unwrap()),
+                &data,
+            ),
+        )
+        .unwrap()
+        .len();
         assert_eq!(frames.len(), modulation_frames + 2);
         assert_eq!(payload(&frames, 0, 0)[0], 9);
         assert_eq!(payload(&frames, modulation_frames + 1, 0)[0], 8);
@@ -306,7 +328,7 @@ mod tests {
         );
         let config = ConfigModulation {
             bank: ModulationBank::B1,
-            config: SamplingConfig::FREQ_40K,
+            config: SamplingConfig::new(core::num::NonZeroU16::MIN),
             size: 2,
             loop_behavior: LoopBehavior::Infinite,
         };

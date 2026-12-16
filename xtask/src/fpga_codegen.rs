@@ -246,7 +246,7 @@ pub(crate) fn gen_controller(fpga_dir: &Path, check: bool) -> Result<()> {
     var function_bits: logic<8>;
     always_comb {
         function_bits = 8'd0;
-        function_bits[params::FuncDynamicFreqBit] = 1'b0;
+        function_bits[params::FuncDynamicFreqBit] = 1'b1;
         function_bits[params::FuncFlashOtaBit] = 1'b1;
         function_bits[params::FuncStrictSilencerGuardBit] = 1'b1;
         function_bits[params::FuncCpuWatchdogBit] = 1'b1;

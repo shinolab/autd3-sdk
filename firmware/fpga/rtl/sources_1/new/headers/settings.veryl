@@ -68,4 +68,18 @@ package settings {
         ADDR: logic<7>,
         DATA: logic<16>,
     }
+
+    struct clk_axi_req_t {
+        AWADDR: logic<11>,
+        AWVALID: logic,
+        WDATA: logic<32>,
+        WVALID: logic,
+        BREADY: logic,
+    }
+
+    struct clk_axi_resp_t {
+        AWREADY: logic,
+        WREADY: logic,
+        BVALID: logic,
+    }
 }

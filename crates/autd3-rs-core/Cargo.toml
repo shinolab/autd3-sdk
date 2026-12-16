@@ -18,6 +18,7 @@ all-features = true
 default = ["std"]
 std = ["nalgebra/std", "thiserror/std"]
 serde = ["std", "dep:serde", "dep:serde_json"]
+dynamic-freq = ["autd3-cpu-wire/dynamic-freq"]
 
 [lib]
 bench = false

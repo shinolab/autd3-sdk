@@ -1,5 +1,5 @@
 use crate::fw;
-use crate::fw::{FPGA_CLK_FREQ_HZ, NUM_BANKS, REP_INFINITE};
+use crate::fw::{NUM_BANKS, REP_INFINITE};
 
 const MODE_SYNC_IDX: u8 = fw::TransitionModeKind::SyncIdx.as_u8();
 const MODE_SYS_TIME: u8 = fw::TransitionModeKind::SysTime.as_u8();
@@ -15,6 +15,7 @@ enum State {
 }
 
 pub(crate) struct Swapchain {
+    pub(crate) ticks_per_ms: u16,
     sys_time_ns: u64,
     rep: u16,
     req_rep: u16,
@@ -37,6 +38,7 @@ pub(crate) struct Swapchain {
 impl Swapchain {
     pub(crate) fn new() -> Self {
         Self {
+            ticks_per_ms: autd3_cpu_wire::value::UltrasoundFreq::DEFAULT.ticks_per_ms(),
             sys_time_ns: 0,
             rep: 0,
             req_rep: 0,
@@ -140,7 +142,9 @@ impl Swapchain {
                 let idx_changed = !single_entry && (last_lap, last_idx) != (lap, idx);
                 let fire = match self.transition_mode {
                     MODE_SYNC_IDX => single_entry || (idx_changed && last_lap < lap),
-                    MODE_SYS_TIME => self.transition_value <= Self::fpga_sys_time(sys_time_ns),
+                    MODE_SYS_TIME => {
+                        self.transition_value <= Self::fpga_sys_time(sys_time_ns, self.ticks_per_ms)
+                    }
                     MODE_GPIO => {
                         (single_entry || idx_changed)
                             && gpio_in[self.transition_value as usize & 0x3]
@@ -192,13 +196,13 @@ impl Swapchain {
         };
     }
 
-    fn fpga_sys_time(sys_time_ns: u64) -> u64 {
-        ((u128::from(sys_time_ns) * u128::from(FPGA_CLK_FREQ_HZ)) / 1_000_000_000) as u64
+    fn fpga_sys_time(sys_time_ns: u64, ticks_per_ms: u16) -> u64 {
+        autd3_cpu_wire::value::SysTime::from_nanos(sys_time_ns).fpga_ticks(ticks_per_ms)
     }
 
     fn lap_and_idx(&self, bank: usize, sys_time_ns: u64) -> (usize, usize) {
         let freq_div = u64::from(self.freq_div[bank]).max(1);
-        let a = ((Self::fpga_sys_time(sys_time_ns) >> 9) / freq_div) as usize;
+        let a = ((Self::fpga_sys_time(sys_time_ns, self.ticks_per_ms) >> 9) / freq_div) as usize;
         let cycle = self.cycle[bank].max(1);
         (a / cycle, a % cycle)
     }
@@ -357,7 +361,7 @@ mod tests {
             [CYCLE; NUM_BANKS],
             1,
             MODE_SYS_TIME,
-            Swapchain::fpga_sys_time(1_000 * LAP_NS),
+            Swapchain::fpga_sys_time(1_000 * LAP_NS, 20480),
         );
         assert!(sc.transition_pending());
 
@@ -474,7 +478,7 @@ mod tests {
             [CYCLE; NUM_BANKS],
             1,
             MODE_SYS_TIME,
-            Swapchain::fpga_sys_time(fire_ns),
+            Swapchain::fpga_sys_time(fire_ns, 20480),
         );
         sc.update([false; 4], fire_ns);
         assert_eq!(1, sc.cur_bank());
@@ -519,7 +523,7 @@ mod tests {
                 [CYCLE; NUM_BANKS],
                 1,
                 mode,
-                Swapchain::fpga_sys_time(fire_ns),
+                Swapchain::fpga_sys_time(fire_ns, 20480),
             );
             sc.update([false; 4], LAP_NS + LAP_NS / 8);
             assert_eq!(0, sc.cur_bank(), "{mode}");
@@ -655,7 +659,7 @@ mod tests {
             [CYCLE; NUM_BANKS],
             1,
             MODE_SYS_TIME,
-            Swapchain::fpga_sys_time(1_000 * LAP_NS),
+            Swapchain::fpga_sys_time(1_000 * LAP_NS, 20480),
         );
         assert!(sc.transition_pending());
         run(&mut sc, LAP_NS / 2, 2 * LAP_NS + LAP_NS / 4);

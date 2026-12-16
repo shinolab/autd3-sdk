@@ -7,7 +7,7 @@
 use core::f32::consts::PI;
 
 use autd3_rs_core::common::{Angle, Freq};
-use autd3_rs_core::value::SamplingConfig;
+use autd3_rs_core::value::{SamplingConfig, UltrasoundFreq};
 
 use crate::error::ModulationError;
 use crate::quantize::quantize;
@@ -36,8 +36,9 @@ pub(crate) fn sine_samples(
     freq: Freq,
     option: SineOption,
     config: SamplingConfig,
+    ultrasound_freq: UltrasoundFreq,
 ) -> Result<impl ExactSizeIterator<Item = f32>, ModulationError> {
-    let (n, rep) = samples_and_cycles(freq, config)?;
+    let (n, rep) = samples_and_cycles(freq, config, ultrasound_freq)?;
 
     let amplitude = f32::from(option.amplitude);
     let offset = f32::from(option.offset);
@@ -53,9 +54,26 @@ pub fn sine(
     freq: Freq,
     option: &SineOption,
     config: SamplingConfig,
+    #[cfg(feature = "dynamic-freq")] ultrasound_freq: UltrasoundFreq,
     dst: &mut Vec<u8>,
 ) -> Result<(), ModulationError> {
-    quantize(sine_samples(freq, *option, config)?, option.clamp, dst)
+    #[cfg(not(feature = "dynamic-freq"))]
+    let ultrasound_freq = UltrasoundFreq::DEFAULT;
+    sine_at(freq, *option, config, ultrasound_freq, dst)
+}
+
+fn sine_at(
+    freq: Freq,
+    option: SineOption,
+    config: SamplingConfig,
+    ultrasound_freq: UltrasoundFreq,
+    dst: &mut Vec<u8>,
+) -> Result<(), ModulationError> {
+    quantize(
+        sine_samples(freq, option, config, ultrasound_freq)?,
+        option.clamp,
+        dst,
+    )
 }
 
 #[cfg(test)]
@@ -64,6 +82,11 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use core::num::NonZeroU16;
+
+    const F40K: UltrasoundFreq = UltrasoundFreq::DEFAULT;
+    const DIV1: SamplingConfig = SamplingConfig::new(NonZeroU16::MIN);
+    const DIV10: SamplingConfig = SamplingConfig::new(NonZeroU16::new(10).unwrap());
 
     const SINE_200HZ_DEFAULT: &[u8] = &[
         128, 167, 202, 231, 249, 255, 249, 231, 202, 167, 127, 88, 53, 24, 6, 0, 6, 24, 53, 88,
@@ -74,33 +97,27 @@ mod tests {
     #[case::float_frequency(200.0 * Hz)]
     fn sine_200hz_default_matches_reference(#[case] freq: Freq) {
         let mut buf = Vec::new();
-        sine(
-            freq,
-            &SineOption::default(),
-            SamplingConfig::FREQ_4K,
-            &mut buf,
-        )
-        .unwrap();
+        sine_at(freq, SineOption::default(), DIV10, F40K, &mut buf).unwrap();
         assert_eq!(buf.as_slice(), SINE_200HZ_DEFAULT);
     }
 
     #[rstest]
-    #[case(20, SamplingConfig::FREQ_4K)]
-    #[case(200, SamplingConfig::FREQ_40K)]
+    #[case(20, DIV10)]
+    #[case(200, DIV1)]
     fn sine_sample_count_follows_the_sampling_config(
         #[case] expected: usize,
         #[case] config: SamplingConfig,
     ) {
         let mut buf = Vec::new();
-        sine(200 * Hz, &SineOption::default(), config, &mut buf).unwrap();
+        sine_at(200 * Hz, SineOption::default(), config, F40K, &mut buf).unwrap();
         assert_eq!(expected, buf.len());
     }
 
     #[test]
     fn sine_samples_stay_accurate_with_many_samples_and_cycles() {
-        let (n, rep) = samples_and_cycles(1999.75 * Hz, SamplingConfig::FREQ_4K).unwrap();
+        let (n, rep) = samples_and_cycles(1999.75 * Hz, DIV10, F40K).unwrap();
         assert_eq!((16000, 7999), (n, rep));
-        sine_samples(1999.75 * Hz, SineOption::default(), SamplingConfig::FREQ_4K)
+        sine_samples(1999.75 * Hz, SineOption::default(), DIV10, F40K)
             .unwrap()
             .enumerate()
             .for_each(|(i, v)| {
@@ -116,15 +133,7 @@ mod tests {
     #[test]
     fn sine_zero_frequency_errors() {
         let mut buf = Vec::new();
-        assert!(
-            sine(
-                0 * Hz,
-                &SineOption::default(),
-                SamplingConfig::FREQ_4K,
-                &mut buf
-            )
-            .is_err()
-        );
+        assert!(sine_at(0 * Hz, SineOption::default(), DIV10, F40K, &mut buf).is_err());
     }
 
     #[test]
@@ -134,14 +143,14 @@ mod tests {
             offset: 0x00,
             ..Default::default()
         };
-        assert!(sine(200 * Hz, &opt, SamplingConfig::FREQ_4K, &mut buf).is_err());
+        assert!(sine_at(200 * Hz, opt, DIV10, F40K, &mut buf).is_err());
 
         let opt = SineOption {
             offset: 0x00,
             clamp: true,
             ..Default::default()
         };
-        sine(200 * Hz, &opt, SamplingConfig::FREQ_4K, &mut buf).unwrap();
+        sine_at(200 * Hz, opt, DIV10, F40K, &mut buf).unwrap();
         assert_eq!(
             buf.as_slice(),
             &[
@@ -158,7 +167,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            sine(200 * Hz, &opt, SamplingConfig::FREQ_4K, &mut buf),
+            sine_at(200 * Hz, opt, DIV10, F40K, &mut buf),
             Err(ModulationError::ValueOutOfRange)
         );
         assert_eq!(
@@ -178,7 +187,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            sine(200 * Hz, &opt, SamplingConfig::FREQ_4K, &mut buf),
+            sine_at(200 * Hz, opt, DIV10, F40K, &mut buf),
             Err(ModulationError::ValueNaN)
         );
     }

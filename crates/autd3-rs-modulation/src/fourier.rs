@@ -2,7 +2,7 @@
 
 use autd3_rs_core::common::Freq;
 use autd3_rs_core::params::MOD_BUFFER_SAMPLES;
-use autd3_rs_core::value::SamplingConfig;
+use autd3_rs_core::value::{SamplingConfig, UltrasoundFreq};
 
 use crate::error::ModulationError;
 use crate::quantize::quantize;
@@ -27,6 +27,19 @@ pub fn fourier(
     components: &[SineComponent],
     option: &FourierOption,
     config: SamplingConfig,
+    #[cfg(feature = "dynamic-freq")] ultrasound_freq: UltrasoundFreq,
+    dst: &mut Vec<u8>,
+) -> Result<(), ModulationError> {
+    #[cfg(not(feature = "dynamic-freq"))]
+    let ultrasound_freq = UltrasoundFreq::DEFAULT;
+    fourier_at(components, option, config, ultrasound_freq, dst)
+}
+
+fn fourier_at(
+    components: &[SineComponent],
+    option: &FourierOption,
+    config: SamplingConfig,
+    ultrasound_freq: UltrasoundFreq,
     dst: &mut Vec<u8>,
 ) -> Result<(), ModulationError> {
     if components.is_empty() {
@@ -35,7 +48,10 @@ pub fn fourier(
 
     let buffers = components
         .iter()
-        .map(|c| sine_samples(c.freq, c.option, config).map(Iterator::collect::<Vec<f32>>))
+        .map(|c| {
+            sine_samples(c.freq, c.option, config, ultrasound_freq)
+                .map(Iterator::collect::<Vec<f32>>)
+        })
         .collect::<Result<Vec<_>, ModulationError>>()?;
 
     let scale = option.scale_factor.unwrap_or(1.0 / buffers.len() as f32);
@@ -66,11 +82,16 @@ mod tests {
     use autd3_rs_core::units::Hz;
 
     use super::*;
+    use core::num::NonZeroU16;
+
+    const F40K: UltrasoundFreq = UltrasoundFreq::DEFAULT;
+    const DIV1: SamplingConfig = SamplingConfig::new(NonZeroU16::MIN);
+    const DIV10: SamplingConfig = SamplingConfig::new(NonZeroU16::new(10).unwrap());
 
     #[test]
     fn fourier_single_component_matches_sine() {
         let mut buf = Vec::new();
-        fourier(
+        fourier_at(
             &[SineComponent {
                 freq: 200 * Hz,
                 option: SineOption {
@@ -82,7 +103,8 @@ mod tests {
                 clamp: true,
                 ..Default::default()
             },
-            SamplingConfig::FREQ_4K,
+            DIV10,
+            F40K,
             &mut buf,
         )
         .unwrap();
@@ -111,10 +133,11 @@ mod tests {
             },
         ];
         let mut buf = Vec::new();
-        fourier(
+        fourier_at(
             &components,
             &FourierOption::default(),
-            SamplingConfig::FREQ_4K,
+            DIV10,
+            F40K,
             &mut buf,
         )
         .unwrap();
@@ -122,7 +145,7 @@ mod tests {
         let raws = components
             .iter()
             .map(|c| {
-                sine_samples(c.freq, c.option, SamplingConfig::FREQ_4K)
+                sine_samples(c.freq, c.option, DIV10, F40K)
                     .unwrap()
                     .collect::<Vec<f32>>()
             })
@@ -152,23 +175,12 @@ mod tests {
         let mut buf = Vec::new();
 
         let fits = components_with_periods(&[256.0, 65536.0]);
-        fourier(
-            &fits,
-            &FourierOption::default(),
-            SamplingConfig::FREQ_4K,
-            &mut buf,
-        )
-        .unwrap();
+        fourier_at(&fits, &FourierOption::default(), DIV10, F40K, &mut buf).unwrap();
         assert_eq!(buf.len(), MOD_BUFFER_SAMPLES);
 
         let too_long = components_with_periods(&[5.0, 65536.0]);
         assert_eq!(
-            fourier(
-                &too_long,
-                &FourierOption::default(),
-                SamplingConfig::FREQ_4K,
-                &mut buf
-            ),
+            fourier_at(&too_long, &FourierOption::default(), DIV10, F40K, &mut buf),
             Err(ModulationError::FourierPeriodTooLong {
                 max: MOD_BUFFER_SAMPLES
             })
@@ -188,34 +200,20 @@ mod tests {
             },
         ];
         let mut buf = Vec::new();
-        fourier(
-            &components,
-            &FourierOption::default(),
-            SamplingConfig::FREQ_40K,
-            &mut buf,
-        )
-        .unwrap();
+        fourier_at(&components, &FourierOption::default(), DIV1, F40K, &mut buf).unwrap();
         assert_eq!(buf.len(), 2000);
     }
 
     #[test]
     fn fourier_empty_components_errors() {
         let mut buf = Vec::new();
-        assert!(
-            fourier(
-                &[],
-                &FourierOption::default(),
-                SamplingConfig::FREQ_4K,
-                &mut buf
-            )
-            .is_err()
-        );
+        assert!(fourier_at(&[], &FourierOption::default(), DIV10, F40K, &mut buf).is_err());
     }
 
     #[test]
     fn fourier_out_of_range_errors_unless_clamped() {
         let make = |offset: u8, clamp: bool, scale: Option<f32>, buf: &mut Vec<u8>| {
-            fourier(
+            fourier_at(
                 &[SineComponent {
                     freq: 200 * Hz,
                     option: SineOption {
@@ -228,7 +226,8 @@ mod tests {
                     scale_factor: scale,
                     offset: 0,
                 },
-                SamplingConfig::FREQ_4K,
+                DIV10,
+                F40K,
                 buf,
             )
         };
@@ -248,7 +247,7 @@ mod tests {
     #[test]
     fn fourier_out_of_range_error_leaves_zero_at_the_offending_samples() {
         let mut buf = vec![1, 2, 3];
-        let result = fourier(
+        let result = fourier_at(
             &[SineComponent {
                 freq: 200 * Hz,
                 option: SineOption::default(),
@@ -258,7 +257,8 @@ mod tests {
                 clamp: false,
                 offset: 0,
             },
-            SamplingConfig::FREQ_4K,
+            DIV10,
+            F40K,
             &mut buf,
         );
         assert_eq!(result, Err(ModulationError::ValueOutOfRange));
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn fourier_nan_scale_factor_is_reported() {
         let mut buf = Vec::new();
-        let result = fourier(
+        let result = fourier_at(
             &[SineComponent {
                 freq: 200 * Hz,
                 option: SineOption::default(),
@@ -283,7 +283,8 @@ mod tests {
                 clamp: true,
                 offset: 0,
             },
-            SamplingConfig::FREQ_4K,
+            DIV10,
+            F40K,
             &mut buf,
         );
         assert_eq!(result, Err(ModulationError::ValueNaN));

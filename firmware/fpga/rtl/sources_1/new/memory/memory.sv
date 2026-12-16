@@ -13,7 +13,12 @@ module memory (
     input var settings::sync_ps_status_t SYNC_PS_STATUS,
     input var logic SYNC_TDC_CLK,
     output var settings::sync_tdc_ctl_t SYNC_TDC_CTL,
-    input var settings::sync_tdc_status_t SYNC_TDC_STATUS
+    input var settings::sync_tdc_status_t SYNC_TDC_STATUS,
+    input var logic CLK_LOCKED,
+    output var settings::clk_axi_req_t CLK_AXI_REQ,
+    input var settings::clk_axi_resp_t CLK_AXI_RESP,
+    output var logic CLK_GATE,
+    output var logic [15-1:0] CYCLE_TICKS
 );
     localparam logic [8-1:0] FlashBufSelect = params::BRAM_SELECT_FLASH_BUF;
     localparam logic [8-1:0] ModSelect = params::BRAM_SELECT_MOD;
@@ -29,15 +34,17 @@ module memory (
     logic [16-1:0] flash_dout;
     logic [16-1:0] watchdog_dout;
     logic [16-1:0] sync_ps_dout;
+    logic [16-1:0] clk_config_dout;
     logic [16-1:0] pwe_table_dout;
     logic [8-1:0] mod_value [params::NumBanks];
     logic [64-1:0] emission_value [params::NumBanks];
 
-    typedef enum logic [2-1:0] {
+    typedef enum logic [3-1:0] {
         rd_sel_t_CTL,
         rd_sel_t_FLASH,
         rd_sel_t_WATCHDOG,
-        rd_sel_t_SYNC_PS
+        rd_sel_t_SYNC_PS,
+        rd_sel_t_CLK_CONFIG
     } rd_sel_t;
 
     rd_sel_t rd_sel;
@@ -115,6 +122,7 @@ module memory (
             rd_sel_t_FLASH: data_out = flash_dout;
             rd_sel_t_WATCHDOG: data_out = watchdog_dout;
             rd_sel_t_SYNC_PS: data_out = sync_ps_dout;
+            rd_sel_t_CLK_CONFIG: data_out = clk_config_dout;
             default: data_out = ctl_dout;
         endcase
     end
@@ -127,6 +135,7 @@ module memory (
     logic pwe_table_en;
     logic watchdog_en;
     logic sync_ps_en;
+    logic clk_config_en;
     logic mod_en [params::NumBanks];
     logic mod_rd_en [params::NumBanks];
     logic emission_en [params::NumBanks];
@@ -140,6 +149,7 @@ module memory (
     always_comb pwe_table_en = (select == params::BRAM_SELECT_PWE_TABLE) & en;
     always_comb watchdog_en = (select == params::BRAM_SELECT_WATCHDOG) & en;
     always_comb sync_ps_en = (select == params::BRAM_SELECT_SYNC_PS) & en;
+    always_comb clk_config_en = (select == params::BRAM_SELECT_CLK) & en;
     for (genvar i = 0; i < params::NumBanks; i++) begin :gen_bank_en
         always_comb mod_en[i] = (select[7:6] == ModSelect[7:6]) & en & (mod_mem_wr_bank == i);
         always_comb mod_rd_en[i] = MOD_BUS.RD_EN & (MOD_BUS.BANK == i);
@@ -154,6 +164,8 @@ module memory (
             rd_sel <= rd_sel_t_WATCHDOG;
         end else if (sync_ps_en) begin
             rd_sel <= rd_sel_t_SYNC_PS;
+        end else if (clk_config_en) begin
+            rd_sel <= rd_sel_t_CLK_CONFIG;
         end else if (ctl_en) begin
             rd_sel <= rd_sel_t_CTL;
         end
@@ -360,6 +372,21 @@ module memory (
         .TDC_CLK (SYNC_TDC_CLK),
         .TDC_CTL (SYNC_TDC_CTL),
         .TDC_STATUS (SYNC_TDC_STATUS)
+    );
+
+    clk_config clk_config_0 (
+        .BUS_CLK (bus_clk),
+        .CLK (CLK),
+        .EN (clk_config_en),
+        .WE (we),
+        .ADDR (addr[7:0]),
+        .DATA_IN (data_q),
+        .DATA_OUT (clk_config_dout),
+        .LOCKED (CLK_LOCKED),
+        .AXI_REQ (CLK_AXI_REQ),
+        .AXI_RESP (CLK_AXI_RESP),
+        .GATE (CLK_GATE),
+        .CYCLE_TICKS (CYCLE_TICKS)
     );
 
     always_comb MOD_BUS.VALUE = mod_value[MOD_BUS.BANK];
