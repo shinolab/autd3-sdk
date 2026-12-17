@@ -31,6 +31,7 @@ struct Square {
 pub(crate) enum Expect {
     Low,
     Square(f64),
+    Clock(Duration),
 }
 
 fn pico(status: u32, name: &str) -> Result<()> {
@@ -335,6 +336,15 @@ pub(crate) async fn expect(
                 }),
                 format!("duty {:.2}%", duty * 100.0),
             ),
+            Some(Expect::Clock(clock)) => {
+                let clock = clock.as_nanos() as f64;
+                (
+                    wave.square().is_some_and(|s| {
+                        (s.duty - 0.5).abs() < 0.005 && (s.period - clock).abs() < clock / 1000.0
+                    }),
+                    format!("duty 50.00%, period {clock:.0} ns"),
+                )
+            }
         };
         println!(
             "  {} {}: {} (expected {expected})",

@@ -19,8 +19,8 @@ use autd3_rs::commands::{
 use autd3_rs::geometry::{Autd3, Geometry};
 use autd3_rs::value::Intensity;
 use autd3_rs::{
-    Controller, DeviceState, DeviceStatus, Error, ExecAt, FirmwareVersion, FpgaState, Frames,
-    Interface, Response, Telemetry, TransportOption,
+    Controller, DeviceState, DeviceStatus, Error, ExecAt, FirmwareVersion, FpgaState, Frame,
+    Frames, Interface, Response, Telemetry, TransportOption,
 };
 
 use crate::cli::Cli;
@@ -46,14 +46,18 @@ impl Ctx<'_> {
             .map_err(Into::into)
     }
 
+    pub(crate) async fn send_frame(&self, frame: Frame<'_>) -> Result<()> {
+        self.client.discard_unread_replies()?;
+        self.within(async {
+            let msg_id = self.client.send_frame(frame, ExecAt::Immediate).await?;
+            self.client.collect(msg_id).await?.check()
+        })
+        .await
+    }
+
     pub(crate) async fn send_frames(&self, frames: &Frames) -> Result<()> {
         for frame in frames {
-            self.client.discard_unread_replies()?;
-            self.within(async {
-                let msg_id = self.client.send_frame(frame, ExecAt::Immediate).await?;
-                self.client.collect(msg_id).await?.check()
-            })
-            .await?;
+            self.send_frame(frame).await?;
         }
         Ok(())
     }
@@ -154,6 +158,12 @@ const CASES: &[(&str, Case)] = &[
     ("Synchronize", |ctx| Box::pin(cases::synchronize::run(ctx))),
     ("PTP Unlock Failsafe", |ctx| {
         Box::pin(cases::ptp_unlock_failsafe::run(ctx))
+    }),
+    ("Infinite Loop Transition", |ctx| {
+        Box::pin(cases::infinite_loop_transition::run(ctx))
+    }),
+    ("Ultrasound Frequency", |ctx| {
+        Box::pin(cases::ultrasound_freq::run(ctx))
     }),
 ];
 
