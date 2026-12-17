@@ -68,6 +68,7 @@ module emission #(
     logic [8-1:0] phase;
     logic dout_valid;
     logic [16-1:0] timer_idx [params::NumBanks];
+    logic timer_idx_updated [params::NumBanks];
     logic [16-1:0] swapchain_idx [params::NumBanks];
     logic swapchain_bank;
     logic swapchain_stop;
@@ -87,6 +88,7 @@ module emission #(
         .CYCLE (PATTERN_SETTINGS.CYCLE),
         .FREQ_DIV (PATTERN_SETTINGS.FREQ_DIV),
         .IDX (timer_idx),
+        .IDX_UPDATED (timer_idx_updated),
         .UPDATE_SETTINGS_OUT (update_settings)
     );
 
@@ -100,6 +102,7 @@ module emission #(
         .CYCLE (PATTERN_SETTINGS.CYCLE),
         .REP (PATTERN_SETTINGS.REP),
         .SYNC_IDX (timer_idx),
+        .IDX_UPDATED (timer_idx_updated),
         .GPIO_IN (GPIO_IN),
         .STOP (swapchain_stop),
         .TRANSITION_PENDING (TRANSITION_PENDING),

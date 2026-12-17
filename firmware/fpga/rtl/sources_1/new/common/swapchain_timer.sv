@@ -5,6 +5,7 @@ module swapchain_timer (
     input var logic [params::NumBanks-1:0][16-1:0] CYCLE,
     input var logic [params::NumBanks-1:0][16-1:0] FREQ_DIV,
     output var logic [16-1:0] IDX [params::NumBanks],
+    output var logic IDX_UPDATED [params::NumBanks],
     output var logic UPDATE_SETTINGS_OUT
 );
     typedef enum logic {
@@ -73,16 +74,21 @@ module swapchain_timer (
 
         logic [16-1:0] idx;
 
+        logic idx_updated;
+
         initial begin
             cnt_req = 1'b0;
             idx_req = 1'b0;
             idx = '0;
+            idx_updated = 1'b0;
         end
 
         always_comb IDX[i] = idx;
+        always_comb IDX_UPDATED[i] = idx_updated;
 
         always @ (posedge CLK) begin
             idx <= ((idx_dout_valid[i]) ? ( idx_dout[15:0] ) : ( idx ));
+            idx_updated <= idx_dout_valid[i];
             if (load_settings) begin
                 freq_div <= FREQ_DIV[i];
                 cycle <= CYCLE[i] + 1;

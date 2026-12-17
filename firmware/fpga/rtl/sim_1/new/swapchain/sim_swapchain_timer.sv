@@ -26,6 +26,7 @@ module sim_swapchain_timer ();
       .CYCLE(pattern_settings.CYCLE),
       .FREQ_DIV(pattern_settings.FREQ_DIV),
       .IDX(idx),
+      .IDX_UPDATED(),
       .UPDATE_SETTINGS_OUT()
   );
 

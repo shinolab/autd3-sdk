@@ -8,6 +8,7 @@ module swapchain (
     CYCLE: input logic<params::NumBanks, 16>,
     REP: input logic<params::NumBanks, 16>,
     SYNC_IDX: input logic<16> [params::NumBanks],
+    IDX_UPDATED: input logic [params::NumBanks],
     GPIO_IN: input logic [4],
     STOP: output logic,
     TRANSITION_PENDING: output logic,
@@ -56,6 +57,7 @@ module swapchain (
 
     var addsub_latency: logic<$clog2(Latency + 1)>;
     var transition_time: logic<57>;
+    var period_start: logic<57>;
 
     initial {
         bank = 1'b0;
@@ -73,18 +75,19 @@ module swapchain (
     assign target_bank = if state == state_t::WAIT_START ? req_bank : bank;
     assign cycle_end = idx_changed[bank] && (if tic_mode ? (tic_idx[bank] >= CYCLE[bank]) : (SYNC_IDX[bank] == '0));
     assign req_idx_tick = idx_changed[req_bank] || (CYCLE[req_bank] == '0);
+    assign period_start = {SYS_TIME[56:9], 9'd0};
 
     #[ifdef(AUTD3_NATIVE_SIM)]
     inst addsub_diff_time: sub57_57_model (
         CLK,
-        A: SYS_TIME,
+        A: period_start,
         B: transition_time,
         S: time_diff,
     );
     #[else]
     inst addsub_diff_time: $sv::sub57_57 (
         CLK,
-        A: SYS_TIME,
+        A: period_start,
         B: transition_time,
         S: time_diff,
     );
@@ -92,7 +95,8 @@ module swapchain (
     always_comb {
         case transition_mode {
             params::TRANSITION_MODE::SYNC_IDX: transition_fires = req_idx_tick && (SYNC_IDX[req_bank] == '0);
-            params::TRANSITION_MODE::SYS_TIME: transition_fires = (addsub_latency == Latency) && (time_diff >= 58'sd0);
+            params::TRANSITION_MODE::SYS_TIME: transition_fires = IDX_UPDATED[req_bank] && (addsub_latency == Latency)
+                && (time_diff >= 58'sd0);
             params::TRANSITION_MODE::GPIO: transition_fires = req_idx_tick && GPIO_IN[gpio_pin];
             default: transition_fires = 1'b0;
         }
@@ -181,6 +185,7 @@ module test_swapchain {
     var rep: logic<params::NumBanks, 16>;
     var cycle: logic<params::NumBanks, 16>;
     var sync_idx: logic<16> [params::NumBanks];
+    var idx_updated: logic [params::NumBanks];
     var idx: logic<16> [params::NumBanks];
     var bank: logic;
     var stop: logic;
@@ -199,6 +204,7 @@ module test_swapchain {
         CYCLE: cycle,
         REP: rep,
         SYNC_IDX: sync_idx,
+        IDX_UPDATED: idx_updated,
         GPIO_IN: gpio_in,
         STOP: stop,
         TRANSITION_PENDING: transition_pending,
@@ -206,6 +212,9 @@ module test_swapchain {
         BANK: bank,
         IDX: idx,
     );
+
+    assign idx_updated[0] = sys_time[8:0] == 9'd100;
+    assign idx_updated[1] = sys_time[8:0] == 9'd100;
 
     always_ff (clk) {
         sys_time = sys_time + 1;
@@ -598,11 +607,11 @@ module test_swapchain {
             clk.next(1);
             $assert(bank == 1);
             $assert(stop == 0);
-            if sys_time == TimeBaseTicks * 2 + 5 {
+            if sys_time == TimeBaseTicks * 2 + 100 {
                 break;
             }
         }
-        $assert(sys_time == TimeBaseTicks * 2 + 5);
+        $assert(sys_time == TimeBaseTicks * 2 + 100);
         clk.next(1);
         $assert(bank == 0);
         $assert(stop == 0);
@@ -641,11 +650,11 @@ module test_swapchain {
             clk.next(1);
             $assert(bank == 0);
             $assert(stop == 1);
-            if sys_time == TimeBaseTicks * 4 + 5 {
+            if sys_time == TimeBaseTicks * 4 + 100 {
                 break;
             }
         }
-        $assert(sys_time == TimeBaseTicks * 4 + 5);
+        $assert(sys_time == TimeBaseTicks * 4 + 100);
         clk.next(1);
         $assert(bank == 1);
         $assert(stop == 0);
@@ -1621,6 +1630,154 @@ module test_swapchain {
         $assert(stop == 0);
         $assert(transition_pending == 0);
         $assert(idx[1] == 0);
+        $finish();
+    }
+}
+
+#[test(test_swapchain_sys_time_with_timer)]
+module test_swapchain_sys_time_with_timer {
+    inst clk: $tb::clock_gen;
+
+    #[allow(initial_assign)]
+    var sys_time: logic<57>;
+    var update_settings_in: logic;
+    var update_settings: logic;
+    var req_rd_bank: logic;
+    var transition_mode: logic<8>;
+    var transition_value: logic<64>;
+    var cycle: logic<params::NumBanks, 16>;
+    var freq_div: logic<params::NumBanks, 16>;
+    var rep: logic<params::NumBanks, 16>;
+    var gpio_in: logic [4];
+    var timer_idx: logic<16> [params::NumBanks];
+    var timer_idx_updated: logic [params::NumBanks];
+    var idx: logic<16> [params::NumBanks];
+    var bank: logic;
+    var start_period: logic<48>;
+    var max_cycles: u32;
+
+    inst timer: swapchain_timer (
+        CLK: clk,
+        UPDATE_SETTINGS_IN: update_settings_in,
+        SYS_TIME: sys_time,
+        CYCLE: cycle,
+        FREQ_DIV: freq_div,
+        IDX: timer_idx,
+        IDX_UPDATED: timer_idx_updated,
+        UPDATE_SETTINGS_OUT: update_settings,
+    );
+
+    inst dut: swapchain (
+        CLK: clk,
+        SYS_TIME: sys_time,
+        UPDATE_SETTINGS: update_settings,
+        REQ_RD_BANK: req_rd_bank,
+        TRANSITION_MODE: transition_mode,
+        TRANSITION_VALUE: transition_value,
+        CYCLE: cycle,
+        REP: rep,
+        SYNC_IDX: timer_idx,
+        IDX_UPDATED: timer_idx_updated,
+        GPIO_IN: gpio_in,
+        STOP: _,
+        TRANSITION_PENDING: _,
+        EXT_ACTIVE: _,
+        BANK: bank,
+        IDX: idx,
+    );
+
+    always_ff (clk) {
+        sys_time = sys_time + 1;
+    }
+
+    initial {
+        sys_time = 57'd1;
+        max_cycles = 20000;
+        cycle[0] = 4 - 1;
+        cycle[1] = 4 - 1;
+        freq_div[0] = 2;
+        freq_div[1] = 2;
+        rep[0] = 16'hFFFF;
+        rep[1] = 16'hFFFF;
+        for i in 0..4 {
+            gpio_in[i] = 1'b0;
+        }
+        req_rd_bank = 0;
+        transition_mode = params::TRANSITION_MODE::IMMEDIATE;
+        transition_value = '0;
+        update_settings_in = 1'b0;
+        clk.next(1);
+        update_settings_in = 1'b1;
+        clk.next(1);
+        update_settings_in = 1'b0;
+        for _w in 0..max_cycles {
+            clk.next(1);
+            if update_settings {
+                break;
+            }
+        }
+        clk.next(1);
+        $assert(bank == 0);
+
+        start_period = (sys_time[56:9] / 2 + 3) * 2;
+        req_rd_bank = 1;
+        transition_mode = params::TRANSITION_MODE::SYS_TIME;
+        transition_value = {7'd0, start_period, 9'd0};
+        update_settings_in = 1'b1;
+        clk.next(1);
+        update_settings_in = 1'b0;
+        for _w in 0..max_cycles {
+            clk.next(1);
+            if bank == 1 {
+                break;
+            }
+        }
+        $assert(bank == 1);
+        $assert(sys_time[56:9] == start_period);
+        for _w in 0..max_cycles {
+            if sys_time[56:9] == start_period + 2 {
+                break;
+            }
+            $assert(idx[1] == 0);
+            clk.next(1);
+        }
+        for _w in 0..max_cycles {
+            if sys_time[56:9] == start_period + 3 {
+                break;
+            }
+            clk.next(1);
+        }
+        $assert(idx[1] == 1);
+
+        start_period = (sys_time[56:9] / 2 + 3) * 2;
+        req_rd_bank = 0;
+        transition_value = {7'd0, start_period, 9'd200};
+        update_settings_in = 1'b1;
+        clk.next(1);
+        update_settings_in = 1'b0;
+        for _w in 0..max_cycles {
+            clk.next(1);
+            if bank == 0 {
+                break;
+            }
+        }
+        $assert(bank == 0);
+        $assert(sys_time[56:9] == start_period + 1);
+        for _w in 0..max_cycles {
+            if sys_time[56:9] == start_period + 2 {
+                break;
+            }
+            $assert(idx[0] == 0);
+            clk.next(1);
+        }
+        for _w in 0..max_cycles {
+            if sys_time[56:9] == start_period + 3 {
+                break;
+            }
+            clk.next(1);
+        }
+        $assert(idx[0] == 1);
+
         $finish();
     }
 }

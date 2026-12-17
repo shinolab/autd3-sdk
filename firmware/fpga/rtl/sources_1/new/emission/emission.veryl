@@ -64,6 +64,7 @@ module emission #(
     var phase: logic<8>;
     var dout_valid: logic;
     var timer_idx: logic<16> [params::NumBanks];
+    var timer_idx_updated: logic [params::NumBanks];
     var swapchain_idx: logic<16> [params::NumBanks];
     var swapchain_bank: logic;
     var swapchain_stop: logic;
@@ -83,6 +84,7 @@ module emission #(
         CYCLE: PATTERN_SETTINGS.CYCLE,
         FREQ_DIV: PATTERN_SETTINGS.FREQ_DIV,
         IDX: timer_idx,
+        IDX_UPDATED: timer_idx_updated,
         UPDATE_SETTINGS_OUT: update_settings,
     );
 
@@ -96,6 +98,7 @@ module emission #(
         CYCLE: PATTERN_SETTINGS.CYCLE,
         REP: PATTERN_SETTINGS.REP,
         SYNC_IDX: timer_idx,
+        IDX_UPDATED: timer_idx_updated,
         GPIO_IN,
         STOP: swapchain_stop,
         TRANSITION_PENDING,
