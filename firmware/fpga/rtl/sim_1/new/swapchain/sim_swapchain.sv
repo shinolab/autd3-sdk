@@ -22,6 +22,9 @@ module sim_swapchain ();
   logic [params::NumBanks-1:0][15:0] rep;
   logic [params::NumBanks-1:0][15:0] cycle;
   logic [15:0] sync_idx[params::NumBanks];
+  logic idx_updated[params::NumBanks];
+  assign idx_updated[0] = SYS_TIME[8:0] == 9'd100;
+  assign idx_updated[1] = SYS_TIME[8:0] == 9'd100;
   logic [15:0] idx[params::NumBanks];
   logic bank;
   logic stop;
@@ -37,6 +40,7 @@ module sim_swapchain ();
       .CYCLE(cycle),
       .REP(rep),
       .SYNC_IDX(sync_idx),
+      .IDX_UPDATED(idx_updated),
       .GPIO_IN(gpio_in),
       .BANK(bank),
       .STOP(stop),
@@ -486,7 +490,7 @@ module sim_swapchain ();
       @(negedge CLK);
       `ASSERT_EQ(1, bank);
       `ASSERT_EQ(0, stop);
-      if (SYS_TIME == TIME_BASE_TICKS * 2 + 5) break;
+      if (SYS_TIME == TIME_BASE_TICKS * 2 + 100) break;
     end
 
     // change bank
@@ -545,7 +549,7 @@ module sim_swapchain ();
       @(negedge CLK);
       `ASSERT_EQ(0, bank);
       `ASSERT_EQ(1, stop);
-      if (SYS_TIME == TIME_BASE_TICKS * 4 + 5) break;
+      if (SYS_TIME == TIME_BASE_TICKS * 4 + 100) break;
     end
 
     // change bank

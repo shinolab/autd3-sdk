@@ -5,6 +5,7 @@ module swapchain_timer (
     CYCLE: input logic<params::NumBanks, 16>,
     FREQ_DIV: input logic<params::NumBanks, 16>,
     IDX: output logic<16> [params::NumBanks],
+    IDX_UPDATED: output logic [params::NumBanks],
     UPDATE_SETTINGS_OUT: output logic,
 ) {
     enum state_t: logic {
@@ -73,17 +74,22 @@ module swapchain_timer (
         var idx_tready: logic;
         #[allow(initial_assign)]
         var idx: logic<16>;
+        #[allow(initial_assign)]
+        var idx_updated: logic;
 
         initial {
             cnt_req = 1'b0;
             idx_req = 1'b0;
             idx = '0;
+            idx_updated = 1'b0;
         }
 
         assign IDX[i] = idx;
+        assign IDX_UPDATED[i] = idx_updated;
 
         always_ff (CLK) {
             idx = if idx_dout_valid[i] ? idx_dout[15:0] : idx;
+            idx_updated = idx_dout_valid[i];
             if load_settings {
                 freq_div = FREQ_DIV[i];
                 cycle = CYCLE[i] + 1;
@@ -214,6 +220,7 @@ module test_swapchain_timer {
         CYCLE: cycle,
         FREQ_DIV: freq_div,
         IDX: idx,
+        IDX_UPDATED: _,
         UPDATE_SETTINGS_OUT: _,
     );
 
@@ -289,6 +296,7 @@ module test_swapchain_timer_normal {
         CYCLE: cycle,
         FREQ_DIV: freq_div,
         IDX: idx,
+        IDX_UPDATED: _,
         UPDATE_SETTINGS_OUT: _,
     );
 
@@ -353,6 +361,7 @@ module test_swapchain_timer_pending {
         CYCLE: cycle,
         FREQ_DIV: freq_div,
         IDX: _,
+        IDX_UPDATED: _,
         UPDATE_SETTINGS_OUT: update_settings_out,
     );
 

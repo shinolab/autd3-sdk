@@ -23,6 +23,7 @@ module modulation #(
     var stop: logic;
     var bank: logic;
     var sync_idx: logic<16> [params::NumBanks];
+    var idx_updated: logic [params::NumBanks];
     var idx: logic<16> [params::NumBanks];
 
     inst swapchain_timer_0: swapchain_timer (
@@ -32,6 +33,7 @@ module modulation #(
         CYCLE: MOD_SETTINGS.CYCLE,
         FREQ_DIV: MOD_SETTINGS.FREQ_DIV,
         IDX: sync_idx,
+        IDX_UPDATED: idx_updated,
         UPDATE_SETTINGS_OUT: update_settings,
     );
 
@@ -45,6 +47,7 @@ module modulation #(
         CYCLE: MOD_SETTINGS.CYCLE,
         REP: MOD_SETTINGS.REP,
         SYNC_IDX: sync_idx,
+        IDX_UPDATED: idx_updated,
         GPIO_IN,
         STOP: stop,
         TRANSITION_PENDING,

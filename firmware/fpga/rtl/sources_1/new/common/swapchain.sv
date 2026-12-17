@@ -8,6 +8,7 @@ module swapchain (
     input var logic [params::NumBanks-1:0][16-1:0] CYCLE,
     input var logic [params::NumBanks-1:0][16-1:0] REP,
     input var logic [16-1:0] SYNC_IDX [params::NumBanks],
+    input var logic IDX_UPDATED [params::NumBanks],
     input var logic GPIO_IN [4],
     output var logic STOP,
     output var logic TRANSITION_PENDING,
@@ -54,6 +55,7 @@ module swapchain (
 
     logic [$clog2(Latency + 1)-1:0] addsub_latency;
     logic [57-1:0] transition_time;
+    logic [57-1:0] period_start;
 
     initial begin
         bank = 1'b0;
@@ -72,18 +74,19 @@ module swapchain (
     always_comb cycle_end = idx_changed[bank]
         && (((tic_mode) ? ( (tic_idx[bank] >= CYCLE[bank]) ) : ( (SYNC_IDX[bank] == '0) )));
     always_comb req_idx_tick = idx_changed[req_bank] || (CYCLE[req_bank] == '0);
+    always_comb period_start = {SYS_TIME[56:9], 9'd0};
 
     `ifdef AUTD3_NATIVE_SIM
     sub57_57_model addsub_diff_time (
         .CLK (CLK),
-        .A (SYS_TIME),
+        .A (period_start),
         .B (transition_time),
         .S (time_diff)
     );
     `else
     sub57_57 addsub_diff_time (
         .CLK (CLK),
-        .A (SYS_TIME),
+        .A (period_start),
         .B (transition_time),
         .S (time_diff)
     );
@@ -92,7 +95,8 @@ module swapchain (
     always_comb begin
         case (transition_mode)
             params::TRANSITION_MODE_SYNC_IDX: transition_fires = req_idx_tick && (SYNC_IDX[req_bank] == '0);
-            params::TRANSITION_MODE_SYS_TIME: transition_fires = (addsub_latency == Latency) && (time_diff >= 58'sd0);
+            params::TRANSITION_MODE_SYS_TIME: transition_fires = IDX_UPDATED[req_bank] && (addsub_latency == Latency)
+                && (time_diff >= 58'sd0);
             params::TRANSITION_MODE_GPIO: transition_fires = req_idx_tick && GPIO_IN[gpio_pin];
             default: transition_fires = 1'b0;
         endcase
@@ -175,6 +179,18 @@ endmodule
         module __veryl_wavedump;
             initial begin
                 $dumpfile("test_swapchain.vcd");
+                $dumpvars();
+            end
+        endmodule
+    `endif
+
+`endif
+
+`ifdef __veryl_test_autd3_fpga_test_swapchain_sys_time_with_timer__
+    `ifdef __veryl_wavedump_autd3_fpga_test_swapchain_sys_time_with_timer__
+        module __veryl_wavedump;
+            initial begin
+                $dumpfile("test_swapchain_sys_time_with_timer.vcd");
                 $dumpvars();
             end
         endmodule
