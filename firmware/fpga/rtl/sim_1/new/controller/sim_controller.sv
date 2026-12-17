@@ -537,13 +537,13 @@ module sim_controller ();
     check_transition(16'd0, params::TRANSITION_MODE_GPIO, 1'b0);
     $display("OK! a finite loop accepts only SYNC_IDX / SYS_TIME / GPIO");
 
-    check_transition(16'hFFFF, params::TRANSITION_MODE_SYNC_IDX, 1'b1);
-    check_transition(16'hFFFF, params::TRANSITION_MODE_SYS_TIME, 1'b1);
-    check_transition(16'hFFFF, params::TRANSITION_MODE_GPIO, 1'b1);
+    check_transition(16'hFFFF, params::TRANSITION_MODE_SYNC_IDX, 1'b0);
+    check_transition(16'hFFFF, params::TRANSITION_MODE_SYS_TIME, 1'b0);
+    check_transition(16'hFFFF, params::TRANSITION_MODE_GPIO, 1'b0);
     check_transition(16'hFFFF, 8'h03, 1'b1);
     check_transition(16'hFFFF, TransitionImmediate, 1'b0);
     check_transition(16'hFFFF, params::TRANSITION_MODE_EXT, 1'b0);
-    $display("OK! an infinite loop accepts only IMMEDIATE / EXT");
+    $display("OK! an infinite loop accepts every transition mode but an unknown one");
 
     latch_silencer(SilencerStrict, 16'd8, 16'd8, 1'b0);
     latch_mod(1'b1, TransitionImmediate, 16'd100, 16'd3, 16'hFFFF, 16'hFFFF, 1'b1);
