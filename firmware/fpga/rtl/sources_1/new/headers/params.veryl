@@ -30,7 +30,7 @@ package params {
 
     const VersionNumMajor: bit<8> = 8'd0;
     const VersionNumMinor: bit<8> = 8'd16;
-    const VersionNumPatch: bit<8> = 8'd0;
+    const VersionNumPatch: bit<8> = 8'd1;
 
     enum CTL_FLAG_BIT: i32 {
         MOD_SET = 0,

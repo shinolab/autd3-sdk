@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "autd3-cpu-wire"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "bitflags",
  "crc",

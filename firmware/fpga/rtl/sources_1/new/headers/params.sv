@@ -30,7 +30,7 @@ package params;
 
     localparam bit [8-1:0] VersionNumMajor = 8'd0;
     localparam bit [8-1:0] VersionNumMinor = 8'd16;
-    localparam bit [8-1:0] VersionNumPatch = 8'd0;
+    localparam bit [8-1:0] VersionNumPatch = 8'd1;
 
     typedef enum int {
         CTL_FLAG_BIT_MOD_SET = $bits(int)'(0),

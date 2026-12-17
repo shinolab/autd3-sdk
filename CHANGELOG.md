@@ -1602,6 +1602,12 @@
 
 # Firmware
 
+## [0.16.1] - 2026-12-17
+
+### 🐛 Bug Fixes
+
+- *(fpga)* Fire SysTime transitions on the index update so index 0 is not skipped
+
 ## [0.16.0] - 2026-12-16
 
 ### 🚀 Features
