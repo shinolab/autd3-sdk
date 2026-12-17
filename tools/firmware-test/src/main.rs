@@ -1,6 +1,7 @@
 mod cases;
 mod cli;
 mod io;
+mod scope;
 
 use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddrV6};
@@ -23,7 +24,8 @@ use autd3_rs::{
 };
 
 use crate::cli::Cli;
-use crate::io::{check, prompt, wait_enter};
+use crate::io::{check, prompt};
+use crate::scope::{Expect, Scope};
 use tracing_subscriber::EnvFilter;
 
 pub struct Ctx<'a> {
@@ -31,6 +33,7 @@ pub struct Ctx<'a> {
     pub geometry: &'a Geometry,
     pub heartbeat: Duration,
     pub ack_timeout: Duration,
+    scope: Option<Scope>,
 }
 
 type Case = for<'a> fn(&'a Ctx<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
@@ -178,10 +181,18 @@ async fn main() -> Result<()> {
     }
 
     check("Devices flashed with the latest firmware are connected");
-    check("An oscilloscope is attached to the GPIO[0]/GPIO[1] pins of each device");
+    check(
+        "A PicoScope 5000 series is attached with x10 probes: A/B = device 0 GPIO[0]/GPIO[1], C/D = device 1 GPIO[0]/GPIO[1]",
+    );
     check("No output is present on any GPIO pin");
     check("Client-side validation is disabled: malformed commands are checked by the firmware");
 
+    let scope = cli
+        .simulator
+        .is_none()
+        .then(Scope::open)
+        .transpose()
+        .context("opening the PicoScope")?;
     let geometry = Geometry::new((0..cli.devices.get()).map(|_| Autd3::default()));
 
     let option = TransportOption {
@@ -222,13 +233,14 @@ async fn main() -> Result<()> {
         geometry: &geometry,
         heartbeat: cli.heartbeat,
         ack_timeout: cli.ack_timeout,
+        scope,
     };
     ctx.send(Clear).await?;
     ctx.send(Synchronize).await?;
 
     describe(&ctx).await;
-    match ctx
-        .send(SetGpioOut {
+    if let Err(e) = async {
+        ctx.send(SetGpioOut {
             outputs: [
                 GpioOut::BaseSignal,
                 GpioOut::Off,
@@ -236,10 +248,23 @@ async fn main() -> Result<()> {
                 GpioOut::Off,
             ],
         })
+        .await?;
+        scope::expect(
+            &ctx,
+            "The GPIO[0] output is synchronised across every device",
+            [
+                Some(Expect::Square(0.5)),
+                None,
+                Some(Expect::Square(0.5)),
+                None,
+            ],
+            &[(0, 2, Duration::ZERO)],
+        )
         .await
+    }
+    .await
     {
-        Ok(()) => wait_enter("The GPIO[0] output is synchronised across every device").await,
-        Err(e) => eprintln!("set gpio out failed: {e}"),
+        eprintln!("checking the GPIO[0] synchronisation failed: {e:#}");
     }
 
     loop {

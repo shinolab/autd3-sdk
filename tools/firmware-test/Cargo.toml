@@ -20,6 +20,7 @@ autd3-rs-modulation.workspace = true
 clap.workspace = true
 jiff.workspace = true
 anyhow.workspace = true
+libloading.workspace = true
 tokio = { workspace = true, features = [
     "time",
     "macros",

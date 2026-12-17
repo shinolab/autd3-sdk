@@ -6,7 +6,7 @@ use autd3_rs_modulation::{constant, modulation_buffer};
 
 use crate::Ctx;
 use crate::cases::pattern_util::{Buffers, buffers, send_pattern_mod};
-use crate::io::wait_enter;
+use crate::scope::{Expect, expect};
 
 fn drive_pair(ctx: &Ctx<'_>, dev0: (u8, u8), other: (u8, u8)) -> Buffers {
     let (phases, mut intensities) = buffers(ctx.geometry, Intensity::MIN);
@@ -41,11 +41,19 @@ pub(crate) async fn run(ctx: &Ctx<'_>) -> Result<()> {
 
     let em = drive_pair(ctx, (0, 1), (2, 3));
     send_pattern_mod(ctx, &em, &static_ff, SamplingConfig::FREQ_4K).await?;
-    wait_enter(
+    expect(
+        ctx,
         "Device 0 GPIO[0]/GPIO[1] and device 1 GPIO[0]/GPIO[1] show duty cycles of \
          6.25%, 12.5%, 18.75%, 25% respectively",
+        [
+            Some(Expect::Square(0.0625)),
+            Some(Expect::Square(0.125)),
+            Some(Expect::Square(0.1875)),
+            Some(Expect::Square(0.25)),
+        ],
+        &[],
     )
-    .await;
+    .await?;
 
     ctx.send(SetPulseWidthTable {
         table: SetPulseWidthTable::empty_table(),
@@ -53,11 +61,28 @@ pub(crate) async fn run(ctx: &Ctx<'_>) -> Result<()> {
     .await?;
     let full = buffers(ctx.geometry, Intensity::MAX);
     send_pattern_mod(ctx, &full, &static_ff, SamplingConfig::FREQ_4K).await?;
-    wait_enter("No output is present on GPIO[0] or GPIO[1] of any device").await;
+    expect(
+        ctx,
+        "No output is present on GPIO[0] or GPIO[1] of any device",
+        [Some(Expect::Low); 4],
+        &[],
+    )
+    .await?;
 
     ctx.send(SetPulseWidthTable::default()).await?;
     let em = drive_pair(ctx, (0xFF, 0x00), (0xFF, 0x00));
     send_pattern_mod(ctx, &em, &static_ff, SamplingConfig::FREQ_4K).await?;
-    wait_enter("GPIO[0] and GPIO[1] show duty cycles of 50% and 0% respectively").await;
+    expect(
+        ctx,
+        "GPIO[0] and GPIO[1] show duty cycles of 50% and 0% respectively",
+        [
+            Some(Expect::Square(0.5)),
+            Some(Expect::Low),
+            Some(Expect::Square(0.5)),
+            Some(Expect::Low),
+        ],
+        &[],
+    )
+    .await?;
     Ok(())
 }
