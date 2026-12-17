@@ -132,6 +132,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "autd3-rs-emulator-match"
+version = "0.16.0"
+dependencies = [
+ "anyhow",
+ "autd3-rs",
+ "autd3-rs-firmware-emulator",
+ "clap",
+ "jiff",
+ "libloading",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "autd3-rs-firmware-emulator"
 version = "0.16.0"
 dependencies = [

@@ -24,6 +24,10 @@ pub(crate) enum ToolCmd {
     #[command(about = "Run the interactive firmware acceptance tests against a real device")]
     FirmwareTest(ToolArgs),
     #[command(
+        about = "Compare the PWM output of a real device, captured with a PicoScope, with the firmware emulator under random settings"
+    )]
+    EmulatorMatch(ToolArgs),
+    #[command(
         about = "Update the CPU / FPGA firmware over UDP (no J-Link / Vivado) and reboot the devices"
     )]
     FirmwareOta(ToolArgs),
@@ -35,6 +39,9 @@ pub(crate) fn run_tool(root: &Path, cmd: ToolCmd) -> Result<()> {
     let (pkg, bin, tool) = match cmd {
         ToolCmd::Perftest(tool) => ("autd3-rs-perftest", "autd3-rs-perftest", tool),
         ToolCmd::FirmwareTest(tool) => ("autd3-rs-firmware-test", "autd3-rs-firmware-test", tool),
+        ToolCmd::EmulatorMatch(tool) => {
+            ("autd3-rs-emulator-match", "autd3-rs-emulator-match", tool)
+        }
         ToolCmd::FirmwareOta(tool) => ("autd3-rs-firmware-ota", "autd3-firmware-ota", tool),
         ToolCmd::UdpEmulator(tool) => ("autd3-rs-udp-emulator", "autd3-udp-emulator", tool),
     };
