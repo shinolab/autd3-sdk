@@ -1,0 +1,32 @@
+[package]
+name = "autd3-rs-emulator-match"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Compares the PWM waveform of a real device, captured with a PicoScope, with the firmware emulator under random Pattern / STM / Modulation / Silencer settings."
+
+[[bin]]
+name = "autd3-rs-emulator-match"
+path = "src/main.rs"
+
+[dependencies]
+autd3-rs.workspace = true
+autd3-rs-firmware-emulator.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+jiff.workspace = true
+anyhow.workspace = true
+libloading.workspace = true
+tokio = { workspace = true, features = [
+    "time",
+    "macros",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+] }
+
+[lints]
+workspace = true

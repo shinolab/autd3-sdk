@@ -12,6 +12,7 @@ members = [
     "tools/perftest",
     "tools/firmware-writer",
     "tools/firmware-test",
+    "tools/emulator-match",
     "tools/firmware-ota",
     "tools/udp-emulator",
     "recipes",
