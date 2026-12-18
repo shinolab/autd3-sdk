@@ -1602,6 +1602,13 @@
 
 # Firmware
 
+## [0.16.1] - 2026-12-18
+
+### 🐛 Bug Fixes
+
+- *(fpga)* Fire SysTime transitions on the index update so index 0 is not skipped
+- *(firmware)* Reconfigure the MMCM over DRP so fine phase shift survives frequency changes
+
 ## [0.16.0] - 2026-12-16
 
 ### 🚀 Features

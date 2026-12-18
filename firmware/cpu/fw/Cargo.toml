@@ -1,6 +1,6 @@
 [package]
 name = "autd3-cpu-fw"
-version = "0.16.0"
+version = "0.16.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -26,3 +26,6 @@ loom.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-semver-checks.lints]
+pub_module_level_const_missing = "allow"
