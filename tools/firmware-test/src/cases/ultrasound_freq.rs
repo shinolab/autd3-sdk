@@ -18,6 +18,7 @@ async fn switch_to(ctx: &Ctx<'_>, freq: UltrasoundFreq) -> Result<()> {
     ctx.send_frame(Frame::new(Distribution::Broadcast, &[datagram]))
         .await?;
     ctx.send(Synchronize).await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     expect(
         ctx,
         &format!(
@@ -46,7 +47,7 @@ pub(crate) async fn run(ctx: &Ctx<'_>) -> Result<()> {
     })
     .await?;
     let changed = async {
-        for freq in [39 * kHz, 41 * kHz] {
+        for freq in [39 * kHz, 41 * kHz, 39.6 * kHz] {
             switch_to(ctx, UltrasoundFreq::new(freq)?).await?;
         }
         anyhow::Ok(())
