@@ -87,11 +87,10 @@ module main #(
     var sync_tdc_clk: 'tdc clock;
     var sync_tdc_ctl: settings::sync_tdc_ctl_t;
     var sync_tdc_status: 'tdc settings::sync_tdc_status_t;
-    var clk_axi_req: 'bus settings::clk_axi_req_t;
-    var clk_axi_resp: 'bus settings::clk_axi_resp_t;
+    var clk_drp_req: 'bus settings::clk_drp_req_t;
+    var clk_drp_resp: 'bus settings::clk_drp_resp_t;
     var clk_gate: logic;
     var cycle_ticks: logic<15>;
-    var axi_resetn: 'bus logic;
 
     assign sync_ps_status.EDGE = ps_edge;
     assign sync_ps_status.FINE = ps_fine;
@@ -122,34 +121,15 @@ module main #(
     var psdone: 'ps logic;
 
     unsafe (cdc) {
-        inst axi_reset_cdc: cdc_sync (
-            CLK: MEM_BUS.BUS_CLK,
-            D: ~RESET,
-            Q: axi_resetn,
-        );
-    }
-
-    unsafe (cdc) {
         inst clk_wiz: $sv::clk_wiz (
-            s_axi_aclk: MEM_BUS.BUS_CLK,
-            s_axi_aresetn: axi_resetn,
-            s_axi_awaddr: clk_axi_req.AWADDR,
-            s_axi_awvalid: clk_axi_req.AWVALID,
-            s_axi_awready: clk_axi_resp.AWREADY,
-            s_axi_wdata: clk_axi_req.WDATA,
-            s_axi_wstrb: 4'hF,
-            s_axi_wvalid: clk_axi_req.WVALID,
-            s_axi_wready: clk_axi_resp.WREADY,
-            s_axi_bresp: _,
-            s_axi_bvalid: clk_axi_resp.BVALID,
-            s_axi_bready: clk_axi_req.BREADY,
-            s_axi_araddr: '0,
-            s_axi_arvalid: 1'b0,
-            s_axi_arready: _,
-            s_axi_rdata: _,
-            s_axi_rresp: _,
-            s_axi_rvalid: _,
-            s_axi_rready: 1'b0,
+            daddr: clk_drp_req.DADDR,
+            dclk: MEM_BUS.BUS_CLK,
+            den: clk_drp_req.DEN,
+            din: clk_drp_req.DI,
+            dout: clk_drp_resp.DO,
+            drdy: clk_drp_resp.DRDY,
+            dwe: clk_drp_req.DWE,
+            r#reset: RESET | clk_drp_req.RST,
             clk_in1: MRCC_25P6M,
             clk_out1: clk,
             clk_out2: psclk,
@@ -187,8 +167,8 @@ module main #(
         SYNC_TDC_CTL: sync_tdc_ctl,
         SYNC_TDC_STATUS: sync_tdc_status,
         CLK_LOCKED: locked,
-        CLK_AXI_REQ: clk_axi_req,
-        CLK_AXI_RESP: clk_axi_resp,
+        CLK_DRP_REQ: clk_drp_req,
+        CLK_DRP_RESP: clk_drp_resp,
         CLK_GATE: clk_gate,
         CYCLE_TICKS: cycle_ticks,
     );

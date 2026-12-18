@@ -976,8 +976,8 @@ module test_controller {
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
             CLK_LOCKED: 1'b1,
-            CLK_AXI_REQ: _,
-            CLK_AXI_RESP: '0,
+            CLK_DRP_REQ: _,
+            CLK_DRP_RESP: '0,
             CLK_GATE: _,
             CYCLE_TICKS: _,
         );
@@ -2308,8 +2308,8 @@ module test_cpu_readback {
             SYNC_TDC_CTL: _,
             SYNC_TDC_STATUS: '0,
             CLK_LOCKED: 1'b1,
-            CLK_AXI_REQ: _,
-            CLK_AXI_RESP: '0,
+            CLK_DRP_REQ: _,
+            CLK_DRP_RESP: '0,
             CLK_GATE: _,
             CYCLE_TICKS: _,
         );

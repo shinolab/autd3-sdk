@@ -71,10 +71,11 @@ pub const ADDR_SYNC_PS_TDC_BUF: u16 = 0x80;
 
 pub const ADDR_CLK_CTL: u16 = 0x0;
 pub const ADDR_CLK_STATUS: u16 = 0x1;
-pub const ADDR_CLK_DIVCLK_MULT: u16 = 0x2;
-pub const ADDR_CLK_MULT_FRAC: u16 = 0x3;
-pub const ADDR_CLK_OUT0: u16 = 0x4;
+pub const ADDR_CLK_DRP_LEN: u16 = 0x2;
 pub const ADDR_CLK_CYCLE_TICKS: u16 = 0x5;
+pub const ADDR_CLK_DRP_ADDR: u16 = 0x10;
+pub const ADDR_CLK_DRP_KEEP: u16 = 0x20;
+pub const ADDR_CLK_DRP_DATA: u16 = 0x30;
 
 autd3_cpu_wire::wire_enum_u8! {
     pub enum FlashOp {

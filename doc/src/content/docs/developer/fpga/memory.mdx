@@ -76,15 +76,22 @@ CPU のメインループの停止 (ハング, リセット中, デバッガに�
 | -------- | ------------- | -------------------------------------------------------------------- |
 | `0x00`   | `CTL`         | 1 を書き込むと再構成を始める                                         |
 | `0x01`   | `STATUS`      | 読み出し専用. bit 0 が再構成中, bit 1 が MMCM のロック               |
-| `0x02`   | `DIVCLK_MULT` | 上位 8 bit が `CLKFBOUT_MULT`, 下位 8 bit が `DIVCLK_DIVIDE` (既定 `0x2801`) |
-| `0x03`   | `MULT_FRAC`   | `CLKFBOUT_FRAC` (0--875, 125 刻み)                                   |
-| `0x04`   | `OUT0`        | `CLKOUT0_DIVIDE` (既定 50)                                           |
+| `0x02`   | `DRP_LEN`     | `DRP_*` の項目数 (0--15)                                             |
 | `0x05`   | `CYCLE_TICKS` | 1 ms あたりのメインクロック数 <Math tex="k = f_c \times 512 / 1000" /> (既定 20480) |
+| `0x10`--`0x1E` | `DRP_ADDR` | 項目 <Math tex="i" /> の MMCM DRP アドレス (下位 7 bit)          |
+| `0x20`--`0x2E` | `DRP_KEEP` | 項目 <Math tex="i" /> で元の値を残すビット                       |
+| `0x30`--`0x3E` | `DRP_DATA` | 項目 <Math tex="i" /> で書き込む値                               |
 
-CPU は `DIVCLK_MULT`・`MULT_FRAC`・`OUT0`・`CYCLE_TICKS` を書いた後, メモリバリアを挟んで `CTL` に 1 を書き, `STATUS` の bit 0 が落ちるまで待つ.
-FPGA は出力を止めてからバスクロックで 4096 クロック待ち, clocking wizard の AXI dynamic reconfiguration で MMCM の設定を書き換え, ロックが外れて再びロックするまで出力を止め続ける.
+CPU は `DRP_*` の各項目・`DRP_LEN`・`CYCLE_TICKS` を書いた後, メモリバリアを挟んで `CTL` に 1 を書き, `STATUS` の bit 0 が落ちるまで待つ.
+FPGA は出力を止めてからバスクロックで 4096 クロック待ち, MMCM をリセットに保ったまま DRP を読み書きする.
+まず電源レジスタ (`0x28`) に `0xFFFF` を書き, 各項目のアドレスを読んで `(読んだ値 & DRP_KEEP) | DRP_DATA` を書き戻す.
+`0x28` は `0xFFFF` のまま残す (bitstream の値は整数の `CLKFBOUT_MULT` 用で, 戻すと小数の `CLKFBOUT_MULT_F` でロックしない).
+その後リセットを解き, 再びロックするまで出力を止め続ける.
 `CYCLE_TICKS` は書いた時点でメインクロックのドメインへ渡り, [Synchronizer](/autd3-sdk/developer/fpga/synchronizer/) が使う.
 
 MMCM の設定 (入力 <Math tex="\SI{25.6}{MHz}" />, VCO 600--1200 MHz, `CLKOUT0` は整数分周) は, クライアントから `SetUltrasoundFreq` で受けた <Math tex="k" /> から CPU が求める (`autd3-cpu-wire` の `UltrasoundFreq::mmcm`).
+CPU はその設定から, 分周 (`CLKOUT0` / `CLKFBOUT` / `DIVCLK`)・ロック・フィルタ (`BANDWIDTH` OPTIMIZED) のフィールドだけを書く項目を作る.
+`CLKOUT0` の位相 mux の選択 (`0x09` の bit 9:8) など他のビットは bitstream の値のまま残る (fine phase shift を使う出力は bitstream が `MX = 01` にしており, `00` に書き換えると fine phase shift が効かなくなる).
+<Math tex="k" /> を 20480 に戻すと, 書き込み後の DRP は `0x28` を除いて bitstream と同じ値になる.
 <Math tex="k" /> は 19968--20992 (39--41 kHz) のうち, 誤差 100 ppm 以内で作れる 907 点だけが使える.
 
