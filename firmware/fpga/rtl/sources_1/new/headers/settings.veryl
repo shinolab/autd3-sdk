@@ -69,17 +69,16 @@ package settings {
         DATA: logic<16>,
     }
 
-    struct clk_axi_req_t {
-        AWADDR: logic<11>,
-        AWVALID: logic,
-        WDATA: logic<32>,
-        WVALID: logic,
-        BREADY: logic,
+    struct clk_drp_req_t {
+        DADDR: logic<7>,
+        DEN: logic,
+        DWE: logic,
+        DI: logic<16>,
+        RST: logic,
     }
 
-    struct clk_axi_resp_t {
-        AWREADY: logic,
-        WREADY: logic,
-        BVALID: logic,
+    struct clk_drp_resp_t {
+        DO: logic<16>,
+        DRDY: logic,
     }
 }

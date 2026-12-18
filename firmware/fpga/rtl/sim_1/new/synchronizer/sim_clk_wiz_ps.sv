@@ -26,6 +26,13 @@ module sim_clk_wiz_ps ();
       .psen(psen),
       .psincdec(psincdec),
       .psdone(psdone),
+      .daddr(7'd0),
+      .dclk(1'b0),
+      .den(1'b0),
+      .din(16'd0),
+      .dout(),
+      .drdy(),
+      .dwe(1'b0),
       .reset(reset),
       .locked(locked)
   );

@@ -109,10 +109,11 @@ package params;
     typedef enum logic [8-1:0] {
         ADDR_CLK_CTL = $bits(logic [8-1:0])'(8'h00),
         ADDR_CLK_STATUS = $bits(logic [8-1:0])'(8'h01),
-        ADDR_CLK_DIVCLK_MULT = $bits(logic [8-1:0])'(8'h02),
-        ADDR_CLK_MULT_FRAC = $bits(logic [8-1:0])'(8'h03),
-        ADDR_CLK_OUT0 = $bits(logic [8-1:0])'(8'h04),
-        ADDR_CLK_CYCLE_TICKS = $bits(logic [8-1:0])'(8'h05)
+        ADDR_CLK_DRP_LEN = $bits(logic [8-1:0])'(8'h02),
+        ADDR_CLK_CYCLE_TICKS = $bits(logic [8-1:0])'(8'h05),
+        ADDR_CLK_DRP_ADDR = $bits(logic [8-1:0])'(8'h10),
+        ADDR_CLK_DRP_KEEP = $bits(logic [8-1:0])'(8'h20),
+        ADDR_CLK_DRP_DATA = $bits(logic [8-1:0])'(8'h30)
     } ADDR_CLK;
 
     typedef enum logic [8-1:0] {

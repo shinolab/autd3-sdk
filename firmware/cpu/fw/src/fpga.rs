@@ -8,9 +8,9 @@ use autd3_cpu_wire::value::{SysTime, UltrasoundFreq};
 use zerocopy::little_endian::{I16, U16};
 
 use crate::fpga_params::{
-    ADDR_CLK_CTL, ADDR_CLK_CYCLE_TICKS, ADDR_CLK_DIVCLK_MULT, ADDR_CLK_MULT_FRAC, ADDR_CLK_OUT0,
-    ADDR_CLK_STATUS, ADDR_CTL_FLAG, ADDR_DEBUG_VALUE0_0, ADDR_FUNCTION_BITS, ADDR_MOD_CYCLE0,
-    ADDR_MOD_FREQ_DIV0, ADDR_MOD_MEM_WR_BANK, ADDR_MOD_MEM_WR_PAGE, ADDR_MOD_REP0,
+    ADDR_CLK_CTL, ADDR_CLK_CYCLE_TICKS, ADDR_CLK_DRP_ADDR, ADDR_CLK_DRP_DATA, ADDR_CLK_DRP_KEEP,
+    ADDR_CLK_DRP_LEN, ADDR_CLK_STATUS, ADDR_CTL_FLAG, ADDR_DEBUG_VALUE0_0, ADDR_FUNCTION_BITS,
+    ADDR_MOD_CYCLE0, ADDR_MOD_FREQ_DIV0, ADDR_MOD_MEM_WR_BANK, ADDR_MOD_MEM_WR_PAGE, ADDR_MOD_REP0,
     ADDR_MOD_REQ_RD_BANK, ADDR_MOD_TRANSITION_MODE, ADDR_MOD_TRANSITION_VALUE_0,
     ADDR_PATTERN_CYCLE0, ADDR_PATTERN_FREQ_DIV0, ADDR_PATTERN_MEM_WR_BANK,
     ADDR_PATTERN_MEM_WR_PAGE, ADDR_PATTERN_MODE0, ADDR_PATTERN_REP0, ADDR_PATTERN_REQ_RD_BANK,
@@ -271,14 +271,13 @@ impl<P: Port> Clk<'_, P> {
         freq: UltrasoundFreq,
         max_polls: NonZeroU32,
     ) -> Result<(), Error> {
-        let mmcm = freq.mmcm().ok_or(Error::InvalidPayload)?;
-        self.bram.write(
-            ADDR_CLK_DIVCLK_MULT,
-            (u16::from(mmcm.clkfbout_mult) << 8) | u16::from(mmcm.divclk_divide),
-        );
-        self.bram.write(ADDR_CLK_MULT_FRAC, mmcm.clkfbout_frac);
-        self.bram
-            .write(ADDR_CLK_OUT0, u16::from(mmcm.clkout0_divide));
+        let writes = crate::mmcm_drp::drp_writes(freq.mmcm().ok_or(Error::InvalidPayload)?);
+        for (i, w) in (0..).zip(writes) {
+            self.bram.write(ADDR_CLK_DRP_ADDR + i, w.addr);
+            self.bram.write(ADDR_CLK_DRP_KEEP + i, w.keep);
+            self.bram.write(ADDR_CLK_DRP_DATA + i, w.data);
+        }
+        self.bram.write(ADDR_CLK_DRP_LEN, writes.len() as u16);
         self.bram.write(ADDR_CLK_CYCLE_TICKS, freq.ticks_per_ms());
         self.bram.port.memory_barrier();
         self.bram.write(ADDR_CLK_CTL, 1);

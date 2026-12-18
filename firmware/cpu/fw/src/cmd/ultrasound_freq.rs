@@ -32,8 +32,8 @@ pub(crate) fn handle<P: Port>(
 mod tests {
     use crate::cmd::update::UpdateBeginPayload;
     use crate::fpga_params::{
-        ADDR_CLK_CYCLE_TICKS, ADDR_CLK_DIVCLK_MULT, ADDR_CLK_MULT_FRAC, ADDR_CLK_OUT0,
-        ADDR_FUNCTION_BITS, FunctionBits,
+        ADDR_CLK_CYCLE_TICKS, ADDR_CLK_DRP_ADDR, ADDR_CLK_DRP_DATA, ADDR_CLK_DRP_KEEP,
+        ADDR_CLK_DRP_LEN, ADDR_FUNCTION_BITS, FunctionBits,
     };
     use crate::proto::Cmd;
     use crate::proto::Error;
@@ -41,28 +41,29 @@ mod tests {
     use crate::test_utils::mock::{ClkEvent, Frame, Harness};
 
     #[test]
-    fn a_new_frequency_writes_the_mmcm_and_cycle_ticks_then_starts_after_a_barrier() {
+    fn a_new_frequency_writes_the_drp_table_and_cycle_ticks_then_starts_after_a_barrier() {
         let mut h = Harness::new();
         h.deliver(&ultrasound_freq(20278));
         assert_eq!(h.status(), Error::None);
-        let config = autd3_cpu_wire::value::UltrasoundFreq::from_ticks_per_ms(20278)
-            .unwrap()
-            .mmcm()
-            .unwrap();
-        assert_eq!(
-            h.port.clk_log,
-            [
-                ClkEvent::Write(
-                    ADDR_CLK_DIVCLK_MULT,
-                    (u16::from(config.clkfbout_mult) << 8) | u16::from(config.divclk_divide)
-                ),
-                ClkEvent::Write(ADDR_CLK_MULT_FRAC, config.clkfbout_frac),
-                ClkEvent::Write(ADDR_CLK_OUT0, u16::from(config.clkout0_divide)),
-                ClkEvent::Write(ADDR_CLK_CYCLE_TICKS, 20278),
-                ClkEvent::Barrier,
-                ClkEvent::Start,
-            ]
+        let writes = crate::mmcm_drp::drp_writes(
+            autd3_cpu_wire::value::UltrasoundFreq::from_ticks_per_ms(20278)
+                .unwrap()
+                .mmcm()
+                .unwrap(),
         );
+        let mut expected = std::vec::Vec::new();
+        for (i, w) in (0..).zip(writes) {
+            expected.push(ClkEvent::Write(ADDR_CLK_DRP_ADDR + i, w.addr));
+            expected.push(ClkEvent::Write(ADDR_CLK_DRP_KEEP + i, w.keep));
+            expected.push(ClkEvent::Write(ADDR_CLK_DRP_DATA + i, w.data));
+        }
+        expected.extend([
+            ClkEvent::Write(ADDR_CLK_DRP_LEN, 11),
+            ClkEvent::Write(ADDR_CLK_CYCLE_TICKS, 20278),
+            ClkEvent::Barrier,
+            ClkEvent::Start,
+        ]);
+        assert_eq!(h.port.clk_log, expected);
         assert_eq!(h.port.clk_regs[usize::from(ADDR_CLK_CYCLE_TICKS)], 20278);
     }
 

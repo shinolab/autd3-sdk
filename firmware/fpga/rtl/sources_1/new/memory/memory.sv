@@ -15,8 +15,8 @@ module memory (
     output var settings::sync_tdc_ctl_t SYNC_TDC_CTL,
     input var settings::sync_tdc_status_t SYNC_TDC_STATUS,
     input var logic CLK_LOCKED,
-    output var settings::clk_axi_req_t CLK_AXI_REQ,
-    input var settings::clk_axi_resp_t CLK_AXI_RESP,
+    output var settings::clk_drp_req_t CLK_DRP_REQ,
+    input var settings::clk_drp_resp_t CLK_DRP_RESP,
     output var logic CLK_GATE,
     output var logic [15-1:0] CYCLE_TICKS
 );
@@ -383,8 +383,8 @@ module memory (
         .DATA_IN (data_q),
         .DATA_OUT (clk_config_dout),
         .LOCKED (CLK_LOCKED),
-        .AXI_REQ (CLK_AXI_REQ),
-        .AXI_RESP (CLK_AXI_RESP),
+        .DRP_REQ (CLK_DRP_REQ),
+        .DRP_RESP (CLK_DRP_RESP),
         .GATE (CLK_GATE),
         .CYCLE_TICKS (CYCLE_TICKS)
     );

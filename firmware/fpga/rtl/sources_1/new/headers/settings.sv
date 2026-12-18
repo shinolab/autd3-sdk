@@ -70,16 +70,15 @@ package settings;
     } sync_tdc_status_t;
 
     typedef struct packed {
-        logic [11-1:0] AWADDR;
-        logic AWVALID;
-        logic [32-1:0] WDATA;
-        logic WVALID;
-        logic BREADY;
-    } clk_axi_req_t;
+        logic [7-1:0] DADDR;
+        logic DEN;
+        logic DWE;
+        logic [16-1:0] DI;
+        logic RST;
+    } clk_drp_req_t;
 
     typedef struct packed {
-        logic AWREADY;
-        logic WREADY;
-        logic BVALID;
-    } clk_axi_resp_t;
+        logic [16-1:0] DO;
+        logic DRDY;
+    } clk_drp_resp_t;
 endpackage

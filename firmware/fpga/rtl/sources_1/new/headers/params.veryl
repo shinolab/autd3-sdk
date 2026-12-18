@@ -109,10 +109,11 @@ package params {
     enum ADDR_CLK: logic<8> {
         CTL = 8'h00,
         STATUS = 8'h01,
-        DIVCLK_MULT = 8'h02,
-        MULT_FRAC = 8'h03,
-        OUT0 = 8'h04,
+        DRP_LEN = 8'h02,
         CYCLE_TICKS = 8'h05,
+        DRP_ADDR = 8'h10,
+        DRP_KEEP = 8'h20,
+        DRP_DATA = 8'h30,
     }
 
     enum FLASH_OP: logic<8> {

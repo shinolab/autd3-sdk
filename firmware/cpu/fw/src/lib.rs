@@ -8,6 +8,7 @@ mod app;
 mod cmd;
 pub mod fpga;
 pub mod fpga_params;
+mod mmcm_drp;
 pub mod net;
 pub mod port;
 pub mod proto;
