@@ -73,30 +73,35 @@ impl Confirm {
                 ui.add_space(4.0);
                 ui.label(format!("{} device(s) on the bus", self.devices.len()));
                 ui.add_space(4.0);
-                egui::Grid::new("firmware-ota-confirm-grid")
-                    .num_columns(4)
-                    .spacing([12.0, 4.0])
-                    .striped(true)
+                egui::ScrollArea::vertical()
+                    .id_salt("firmware-ota-confirm-devices")
+                    .max_height(ui.ctx().content_rect().height() * 0.6)
                     .show(ui, |ui| {
-                        for (device, versions) in self.devices.iter().enumerate() {
-                            for (part, current, updated) in [
-                                ("CPU", versions.cpu.as_deref(), self.target.cpu()),
-                                ("FPGA", versions.fpga.as_deref(), self.target.fpga()),
-                            ] {
-                                let Some(current) = current else {
-                                    continue;
-                                };
-                                ui.label(format!("device {device}"));
-                                ui.label(part);
-                                ui.monospace(current);
-                                if updated {
-                                    ui.monospace(format!("-> {}", self.version));
-                                } else {
-                                    ui.weak("(unchanged)");
+                        egui::Grid::new("firmware-ota-confirm-grid")
+                            .num_columns(4)
+                            .spacing([12.0, 4.0])
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for (device, versions) in self.devices.iter().enumerate() {
+                                    for (part, current, updated) in [
+                                        ("CPU", versions.cpu.as_deref(), self.target.cpu()),
+                                        ("FPGA", versions.fpga.as_deref(), self.target.fpga()),
+                                    ] {
+                                        let Some(current) = current else {
+                                            continue;
+                                        };
+                                        ui.label(format!("device {device}"));
+                                        ui.label(part);
+                                        ui.monospace(current);
+                                        if updated {
+                                            ui.monospace(format!("-> {}", self.version));
+                                        } else {
+                                            ui.weak("(unchanged)");
+                                        }
+                                        ui.end_row();
+                                    }
                                 }
-                                ui.end_row();
-                            }
-                        }
+                            });
                     });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
