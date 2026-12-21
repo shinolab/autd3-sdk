@@ -66,7 +66,7 @@ const { code, title } = Astro.props;
       startOnLoad: false,
       theme: themeFor(),
       securityLevel: "strict",
-      flowchart: { htmlLabels: true, curve: "basis" },
+      flowchart: { curve: "basis" },
     });
     for (const el of nodes) {
       const src = el.dataset.mermaidSrc;
