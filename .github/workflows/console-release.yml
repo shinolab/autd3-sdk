@@ -127,7 +127,7 @@ jobs:
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
       - name: "Install cargo-about"
-        uses: "taiki-e/install-action@v2.90.19"
+        uses: "taiki-e/install-action@v2.91.3"
         with:
           "tool": "cargo-about"
       - name: Install dist
